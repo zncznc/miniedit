@@ -459,7 +459,57 @@ fn dialog_save(
     }
 }
 
+fn write_crash_log(detail: &str) -> PathBuf {
+    let primary = state::user_data_dir().join("crash.log");
+    let target = if let Some(parent) = primary.parent() {
+        if std::fs::create_dir_all(parent).is_ok() && std::fs::write(&primary, detail).is_ok() {
+            primary
+        } else {
+            let fallback = std::env::temp_dir().join("miniedit-crash.log");
+            let _ = std::fs::write(&fallback, detail);
+            fallback
+        }
+    } else {
+        let fallback = std::env::temp_dir().join("miniedit-crash.log");
+        let _ = std::fs::write(&fallback, detail);
+        fallback
+    };
+    target
+}
+
+fn show_fatal(title: &str, detail: &str) -> ! {
+    let log_path = write_crash_log(detail);
+    if std::env::var("MINIEDIT_SMOKE_SHELL").is_ok() {
+        eprintln!("[MiniEdit fatal] {}: {} (log: {})", title, detail, log_path.display());
+    } else {
+        let desc = format!("{}\n\n错误日志已保存至：\n{}", detail, log_path.display());
+        rfd::MessageDialog::new()
+            .set_title(title)
+            .set_description(&desc)
+            .set_level(rfd::MessageLevel::Error)
+            .set_buttons(rfd::MessageButtons::Ok)
+            .show();
+    }
+    std::process::exit(1);
+}
+
 fn main() {
+    std::panic::set_hook(Box::new(|info| {
+        let detail = format!("MiniEdit 发生未预期异常：\n{}", info);
+        let log_path = write_crash_log(&detail);
+        if std::env::var("MINIEDIT_SMOKE_SHELL").is_ok() {
+            eprintln!("[MiniEdit panic] {} (log: {})", detail, log_path.display());
+        } else {
+            let desc = format!("{}\n\n错误日志已保存至：\n{}", detail, log_path.display());
+            rfd::MessageDialog::new()
+                .set_title("MiniEdit 启动异常")
+                .set_description(&desc)
+                .set_level(rfd::MessageLevel::Error)
+                .set_buttons(rfd::MessageButtons::Ok)
+                .show();
+        }
+    }));
+
     let app_state = state::State::load();
     let bounds = app_state.window.clone().unwrap_or_default();
 
@@ -476,7 +526,10 @@ fn main() {
     if let (Some(x), Some(y)) = (bounds.x, bounds.y) {
         builder = builder.with_position(PhysicalPosition::new(x, y));
     }
-    let window = builder.build(&event_loop).expect("窗口创建失败");
+    let window = match builder.build(&event_loop) {
+        Ok(w) => w,
+        Err(e) => show_fatal("MiniEdit 窗口创建失败", &format!("无法创建主窗口：\n{:?}", e)),
+    };
     if bounds.maximized {
         window.set_maximized(true);
     }
@@ -491,10 +544,15 @@ fn main() {
     let drag_proxy = proxy.clone();
 
     // WebView2 默认把缓存/存储写在 exe 旁边（装到 Program Files 就写不进去，还会把安装目录撑大），
-    // 统一挪到 %APPDATA%\MiniEdit\webview2
-    let mut web_context = wry::WebContext::new(Some(state::user_data_dir().join("webview2")));
+    // 统一挪到 %APPDATA%\MiniEdit\webview2；首次启动前显式建好目录，避免 Win10 上因父目录缺失失败。
+    let mut wv_dir = state::user_data_dir().join("webview2");
+    if std::fs::create_dir_all(&wv_dir).is_err() {
+        wv_dir = std::env::temp_dir().join("MiniEdit").join("webview2");
+        let _ = std::fs::create_dir_all(&wv_dir);
+    }
+    let mut web_context = wry::WebContext::new(Some(wv_dir.clone()));
 
-    let webview = WebViewBuilder::with_web_context(&mut web_context)
+    let webview = match WebViewBuilder::with_web_context(&mut web_context)
         .with_custom_protocol("miniedit".to_string(), move |_id, req| {
             if req.uri().path() == "/api/bundle" {
                 let value = BUNDLE.get_or_init(|| {
@@ -528,7 +586,20 @@ fn main() {
         })
         .with_url("miniedit://localhost/index.html")
         .build(&window)
-        .expect("WebView2 初始化失败");
+    {
+        Ok(wv) => wv,
+        Err(e) => {
+            let detail = format!(
+                "无法初始化 Microsoft Edge WebView2 运行时。\n\n\
+                 Windows 10 系统可能未预装 WebView2 运行时，请先安装 Microsoft Edge WebView2 Runtime (Evergreen) 后重试。\n\n\
+                 数据目录：{}\n\
+                 详细错误：{:?}",
+                wv_dir.display(),
+                e
+            );
+            show_fatal("MiniEdit 启动失败（WebView2 不可用）", &detail);
+        }
+    };
 
     // 命令行带路径启动（双击关联文件 / 拖到 exe 上）
     let pending: Vec<String> = std::env::args()

@@ -1,4 +1,6 @@
 const fs = require('node:fs');
+const net = require('node:net');
+const os = require('node:os');
 const path = require('node:path');
 const { app, BrowserWindow, ipcMain, dialog, Menu, shell } = require('electron');
 const { createReference } = require('./reference.cjs');
@@ -290,10 +292,15 @@ if (!gotLock) {
     pendingPaths = process.argv.slice(1).filter((a) => !a.startsWith('-') && fs.existsSync(a) && fs.statSync(a).isFile());
     buildMenu();
     createWindow();
+    startAgentBridge();
     if (process.env.MINIEDIT_SMOKE) runSmoke();
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();
     });
+  });
+
+  app.on('will-quit', () => {
+    stopAgentBridge();
   });
 
   app.on('window-all-closed', () => {
@@ -560,3 +567,98 @@ ipcMain.handle('sample:read', (_e, name) => {
     return { ok: false, error: err.message };
   }
 });
+
+// ---------- Agent-Driven GUI Bridge（本机 Named Pipe / Socket + 一行一 JSON） ----------
+
+const AGENT_VERB_MAP = {
+  current_view: 'read_target',
+  list_history: 'read_target',
+  open_target: 'move_view',
+  set_view: 'move_view',
+  rename: 'rename',
+  annotate: 'annotate',
+  undo_edit: 'annotate',
+  propose_patch: 'propose_patch',
+};
+
+const agentPermissions = {
+  read_target: 'Allow',
+  move_view: 'Allow',
+  rename: 'Allow',
+  annotate: 'Allow',
+  propose_patch: 'Allow',
+  run_command: 'Ask',
+};
+
+let agentBridgeServer = null;
+let agentBridgeEndpoint = '';
+
+function startAgentBridge() {
+  if (agentBridgeServer) return;
+  agentBridgeEndpoint = process.platform === 'win32'
+    ? `\\\\.\\pipe\\miniedit-bridge-${process.pid}`
+    : path.join(os.tmpdir(), `miniedit-bridge-${process.pid}.sock`);
+
+  if (process.platform !== 'win32' && fs.existsSync(agentBridgeEndpoint)) {
+    try { fs.unlinkSync(agentBridgeEndpoint); } catch {}
+  }
+
+  agentBridgeServer = net.createServer((sock) => {
+    let buf = '';
+    sock.setEncoding('utf8');
+    sock.on('data', async (chunk) => {
+      buf += chunk;
+      let idx;
+      while ((idx = buf.indexOf('\n')) >= 0) {
+        const raw = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (!raw) continue;
+        let req;
+        try { req = JSON.parse(raw); } catch (err) {
+          sock.write(JSON.stringify({ id: null, ok: false, error: `Invalid JSON: ${err.message}` }) + '\n');
+          continue;
+        }
+        const verb = AGENT_VERB_MAP[req.tool];
+        if (!verb) {
+          sock.write(JSON.stringify({ id: req.id, ok: false, error: `Unknown tool '${req.tool}'.` }) + '\n');
+          continue;
+        }
+        const perm = agentPermissions[verb] || 'Never';
+        if (perm === 'Never') {
+          sock.write(JSON.stringify({
+            id: req.id, ok: false,
+            error: `Permission denied: verb '${verb}' is set to Never. Use current_view or ask user to allow '${verb}'.`,
+          }) + '\n');
+          continue;
+        }
+        if (!win || win.isDestroyed()) {
+          sock.write(JSON.stringify({ id: req.id, ok: false, error: 'MiniEdit window is not ready.' }) + '\n');
+          continue;
+        }
+        try {
+          const resp = await win.webContents.executeJavaScript(
+            `window.__agentBridge ? window.__agentBridge.dispatch(${JSON.stringify(req)}) : { id: ${JSON.stringify(req.id)}, ok: false, error: 'Renderer bridge not initialized.' }`
+          );
+          sock.write(JSON.stringify(resp) + '\n');
+        } catch (err) {
+          sock.write(JSON.stringify({ id: req.id, ok: false, error: String(err && err.message || err) }) + '\n');
+        }
+      }
+    });
+  });
+
+  agentBridgeServer.on('error', (err) => console.log('[agent-bridge]', err.message));
+  agentBridgeServer.listen(agentBridgeEndpoint, () => {
+    process.env.MINIEDIT_BRIDGE = agentBridgeEndpoint;
+    console.log('AGENT_BRIDGE ' + agentBridgeEndpoint);
+  });
+}
+
+function stopAgentBridge() {
+  if (!agentBridgeServer) return;
+  try { agentBridgeServer.close(); } catch {}
+  agentBridgeServer = null;
+  if (process.platform !== 'win32' && agentBridgeEndpoint && fs.existsSync(agentBridgeEndpoint)) {
+    try { fs.unlinkSync(agentBridgeEndpoint); } catch {}
+  }
+}

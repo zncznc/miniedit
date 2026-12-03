@@ -332,6 +332,12 @@ async function closeTab(i) {
   const tab = state.tabs[i];
   if (!tab) return true;
   if (tab.dirty && !(await confirmDiscard(tab))) return false;
+  state.closedTabs = state.closedTabs || [];
+  state.closedTabs.push({
+    name: tab.name, path: tab.path, text: tab.text, syntax: tab.syntax,
+    encoding: tab.encoding, eol: tab.eol,
+  });
+  if (state.closedTabs.length > 20) state.closedTabs.shift();
   state.tabs.splice(i, 1);
   if (state.tabs.length === 0) {
     state.active = -1;
@@ -1575,12 +1581,193 @@ function buildMenu() {
   buildMenuBar(bar, spec, runCommand);
 }
 
+function buildAgentBridge() {
+  const project = {
+    aliases: new Map(),      // tabId -> alias
+    annotations: new Map(),  // tabId -> [{ id, kind, line, text, author, chat, timestamp }]
+    history: [],
+    proposals: [],
+    reviewMode: false,
+    seq: 1,
+  };
+  const nextId = (p) => `${p}_${project.seq++}`;
+  const nowIso = () => new Date().toISOString();
+  const tabIdOf = (t, i) => (t.path ? t.path : `tab_${i}`);
+
+  function findTab(target) {
+    const q = String(target || '');
+    for (let i = 0; i < state.tabs.length; i++) {
+      const t = state.tabs[i];
+      const id = tabIdOf(t, i);
+      if (q === id || q === t.name || q === t.path || q === project.aliases.get(id)) {
+        return { index: i, tab: t, id };
+      }
+    }
+    return null;
+  }
+
+  function caretLineCol(text, pos) {
+    const before = (text || '').slice(0, Math.max(0, pos || 0));
+    const lines = before.split('\n');
+    return { line: lines.length, col: lines[lines.length - 1].length + 1 };
+  }
+
+  function moveCursorTo(line, col = 1) {
+    const lines = (el.ta.value || '').split('\n');
+    const targetLine = Math.max(1, Math.min(lines.length, Number(line) || 1));
+    let offset = 0;
+    for (let i = 0; i < targetLine - 1; i++) offset += lines[i].length + 1;
+    const targetCol = Math.max(1, Math.min(lines[targetLine - 1].length + 1, Number(col) || 1));
+    offset += targetCol - 1;
+    el.ta.focus();
+    el.ta.setSelectionRange(offset, offset);
+    el.ta.scrollTop = Math.max(0, (targetLine - 5) * state.lineHeight);
+    updateStatus();
+  }
+
+  async function dispatch(req) {
+    const { id, tool, args = {}, from = {} } = req || {};
+    const author = String(from.agent || 'unknown-agent');
+    const chat = String(from.chat || 'default');
+    try {
+      if (tool === 'current_view') {
+        const tab = activeTab();
+        if (!tab) {
+          return {
+            id, ok: true, text: JSON.stringify({
+              file: null, tab_id: null, name: null, alias: null, line: null, col: null,
+              selection: null, syntax: null, theme: state.themeName, wrap: state.wrap,
+              zoom: state.zoom, open_tabs: 0, annotations: 0,
+              pending_proposals: project.proposals.filter((p) => p.status === 'pending').length,
+            }),
+          };
+        }
+        const tid = tabIdOf(tab, state.active);
+        const pos = caretLineCol(el.ta.value, el.ta.selectionStart);
+        const sel = el.ta.selectionStart !== el.ta.selectionEnd
+          ? { start: el.ta.selectionStart, end: el.ta.selectionEnd }
+          : null;
+        return {
+          id, ok: true, text: JSON.stringify({
+            file: tab.path || null, tab_id: tid, name: tab.name,
+            alias: project.aliases.get(tid) || null, line: pos.line, col: pos.col,
+            selection: sel, syntax: tab.syntax, theme: state.themeName,
+            wrap: state.wrap, zoom: state.zoom, open_tabs: state.tabs.length,
+            annotations: (project.annotations.get(tid) || []).length,
+            pending_proposals: project.proposals.filter((p) => p.status === 'pending').length,
+          }),
+        };
+      }
+
+      if (tool === 'list_history') {
+        return { id, ok: true, text: JSON.stringify({ history: project.history, proposals: project.proposals }) };
+      }
+
+      if (tool === 'open_target') {
+        const hit = findTab(args.target);
+        if (!hit) throw new Error(`Target '${args.target}' is not open.`);
+        activate(hit.index);
+        if (args.line != null) moveCursorTo(args.line, args.col || 1);
+        return { id, ok: true, text: `Focused '${project.aliases.get(hit.id) || hit.tab.name}' at line ${args.line || 1}.` };
+      }
+
+      if (tool === 'set_view') {
+        const changed = [];
+        if (args.theme && state.bundle && state.bundle.themeFiles[args.theme]) {
+          el.theme.value = args.theme;
+          await applyTheme(args.theme);
+          changed.push(`theme=${args.theme}`);
+        }
+        if (args.syntax) {
+          setTabSyntax(args.syntax);
+          changed.push(`syntax=${args.syntax}`);
+        }
+        if (args.wrap != null) {
+          state.wrap = !!args.wrap;
+          el.ta.wrap = state.wrap ? 'soft' : 'off';
+          changed.push(`wrap=${state.wrap}`);
+        }
+        if (args.zoom != null) {
+          state.zoom = Number(args.zoom) || 0;
+          applyZoom();
+          changed.push(`zoom=${state.zoom}`);
+        }
+        if (!changed.length) throw new Error('Provide at least one view field: theme, syntax, wrap, or zoom.');
+        return { id, ok: true, text: `Updated view: ${changed.join(', ')}.` };
+      }
+
+      if (tool === 'rename') {
+        const hit = findTab(args.target);
+        const newName = String(args.new_name || '').trim();
+        if (!hit || !newName) throw new Error('Valid target and non-empty new_name are required.');
+        const prev = project.aliases.get(hit.id) || null;
+        project.aliases.set(hit.id, newName);
+        const eid = nextId('edit');
+        project.history.push({ id: eid, op: 'rename', target: hit.id, prev, next: newName, author, chat, timestamp: nowIso() });
+        return { id, ok: true, text: `Renamed '${hit.tab.name}' to '${newName}' in project layer (${eid}, author=${author}).` };
+      }
+
+      if (tool === 'annotate') {
+        const hit = args.target ? findTab(args.target) : (activeTab() ? { index: state.active, tab: activeTab(), id: tabIdOf(activeTab(), state.active) } : null);
+        if (!hit) throw new Error('No active or matching tab to annotate.');
+        const kind = ['note', 'comment', 'bookmark'].includes(args.kind) ? args.kind : 'note';
+        const text = String(args.text || '').trim();
+        if (!text) throw new Error('Argument text must be non-empty.');
+        const line = Math.max(1, Number(args.line) || 1);
+        const prev = (project.annotations.get(hit.id) || []).slice();
+        const entry = { id: nextId('ann'), kind, line, text, author, chat, timestamp: nowIso() };
+        project.annotations.set(hit.id, [...prev, entry]);
+        const eid = nextId('edit');
+        project.history.push({ id: eid, op: 'annotate', target: hit.id, prev, next: project.annotations.get(hit.id).slice(), author, chat, timestamp: nowIso() });
+        return { id, ok: true, text: `Added ${kind} at ${hit.tab.name}:${line} in project layer (${eid}, author=${author}).` };
+      }
+
+      if (tool === 'undo_edit') {
+        if (!project.history.length) throw new Error('History is empty; nothing to undo.');
+        const idx = args.edit_id ? project.history.findIndex((h) => h.id === args.edit_id) : project.history.length - 1;
+        if (idx < 0) throw new Error(`Edit '${args.edit_id}' not found.`);
+        const [rec] = project.history.splice(idx, 1);
+        if (rec.op === 'rename') {
+          if (rec.prev == null) project.aliases.delete(rec.target);
+          else project.aliases.set(rec.target, rec.prev);
+        } else if (rec.op === 'annotate') {
+          project.annotations.set(rec.target, rec.prev.slice());
+        }
+        return { id, ok: true, text: `Undid ${rec.op} (${rec.id}, by ${rec.author}).` };
+      }
+
+      if (tool === 'propose_patch') {
+        const hit = args.target ? findTab(args.target) : (activeTab() ? { index: state.active, tab: activeTab(), id: tabIdOf(activeTab(), state.active) } : null);
+        if (!hit || !hit.tab.path) throw new Error('Target tab must have a disk file path to propose a patch.');
+        const oldText = String(args.old_text || '');
+        const newText = String(args.new_text || '');
+        const reason = String(args.reason || '').trim();
+        if (!oldText || !reason) throw new Error('Arguments old_text and reason are required.');
+        const pid = nextId('patch');
+        project.proposals.push({
+          id: pid, kind: 'patch', target: hit.id, file_path: hit.tab.path,
+          old_text: oldText, new_text: newText, reason, author, chat,
+          timestamp: nowIso(), status: 'pending',
+        });
+        return { id, ok: true, text: `Suggested to the user (${pid}): patch '${hit.tab.name}' (${reason}). Original file was NOT modified.` };
+      }
+
+      throw new Error(`Unknown tool '${tool}'.`);
+    } catch (err) {
+      return { id, ok: false, error: String((err && err.message) || err) };
+    }
+  }
+
+  return { dispatch, project };
+}
+
 function buildShell() {
   buildMenu();
   const index = buildKeyIndex(buildKeyMap());
   const dispatch = createDispatcher(index, runCommand);
-  // 自检脚本要能直接驱动命令
+  // 自检脚本与 Agent GUI 桥接入口
   window.__mini = { run: runCommand, state, host };
+  window.__agentBridge = buildAgentBridge();
   // 捕获阶段先跑：抢在 textarea 自己的按键与浏览器默认行为前面
   document.addEventListener('keydown', (e) => {
     const t = e.target;
@@ -1703,6 +1890,55 @@ async function handleMenu(action, arg) {
     case 'unfold-cur': foldCurrent('unfold'); break;
     case 'bookmark-toggle': toggleBookmark(); break;
     case 'bookmark-next': jumpBookmark(arg); break;
+    case 'bookmark-clear': {
+      const tab = activeTab();
+      if (tab && tab.bookmarks) { tab.bookmarks.clear(); renderGutter(); showToast('已清除当前文件全部书签'); }
+      break;
+    }
+    case 'reopen-closed': {
+      const list = state.closedTabs || [];
+      if (!list.length) { showToast('没有最近关闭的标签'); break; }
+      const item = list.pop();
+      if (item.path && bridge) {
+        await openPaths([item.path]);
+      } else {
+        addTab({ name: item.name, path: item.path || null, text: item.text || '', syntax: item.syntax || 'text.mac', encoding: item.encoding || 'utf-8', eol: item.eol || 'LF' });
+      }
+      showToast(`已恢复 ${item.name}`);
+      break;
+    }
+    case 'close-left': {
+      for (let i = state.active - 1; i >= 0; i--) {
+        if (!(await closeTab(i))) break;
+      }
+      break;
+    }
+    case 'close-right': {
+      for (let i = state.tabs.length - 1; i > state.active; i--) {
+        if (!(await closeTab(i))) break;
+      }
+      break;
+    }
+    case 'copy-path': {
+      const tab = activeTab();
+      if (!tab || !tab.path) { showToast('当前标签没有磁盘路径'); break; }
+      try { await navigator.clipboard.writeText(tab.path); showToast(`已复制路径：${tab.path}`); }
+      catch { showToast(tab.path); }
+      break;
+    }
+    case 'copy-filename': {
+      const tab = activeTab();
+      if (!tab) break;
+      try { await navigator.clipboard.writeText(tab.name); showToast(`已复制文件名：${tab.name}`); }
+      catch { showToast(tab.name); }
+      break;
+    }
+    case 'focus-mode': {
+      state.focusMode = !state.focusMode;
+      document.querySelectorAll('.toolbar, .statusbar').forEach((n) => { n.hidden = state.focusMode; });
+      showToast(state.focusMode ? '已进入专注模式（Ctrl+K Ctrl+F 退出）' : '已退出专注模式');
+      break;
+    }
     case 'tab-next':
       if (state.tabs.length > 1) activate((state.active + arg + state.tabs.length) % state.tabs.length);
       break;

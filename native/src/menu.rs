@@ -1,0 +1,384 @@
+// 原生 Win32 菜单栏构建（8 大主菜单 + 动态主题/语法子菜单 + 全功能命令映射）
+
+use std::ffi::OsStr;
+use std::os::windows::ffi::OsStrExt;
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CreateMenu, CreatePopupMenu, SetMenu, HMENU, MF_POPUP, MF_SEPARATOR, MF_STRING,
+};
+
+pub const ID_FILE_NEW: usize = 1001;
+pub const ID_FILE_OPEN: usize = 1002;
+pub const ID_FILE_OPEN_WORKSPACE: usize = 1016;
+pub const ID_FILE_SAVE: usize = 1003;
+pub const ID_FILE_SAVE_AS: usize = 1004;
+pub const ID_FILE_SAVE_ALL: usize = 1005;
+pub const ID_FILE_CLOSE: usize = 1006;
+pub const ID_FILE_CLOSE_OTHERS: usize = 1007;
+pub const ID_FILE_CLOSE_LEFT: usize = 1008;
+pub const ID_FILE_CLOSE_RIGHT: usize = 1009;
+pub const ID_FILE_CLOSE_ALL: usize = 1010;
+pub const ID_FILE_RELOAD: usize = 1011;
+pub const ID_FILE_REOPEN_CLOSED: usize = 1012;
+pub const ID_FILE_COPY_PATH: usize = 1013;
+pub const ID_FILE_COPY_NAME: usize = 1014;
+pub const ID_FILE_OPEN_FOLDER: usize = 1015;
+pub const ID_FILE_EXIT: usize = 1019;
+
+pub const ID_EDIT_UNDO: usize = 2001;
+pub const ID_EDIT_REDO: usize = 2002;
+pub const ID_EDIT_CUT: usize = 2003;
+pub const ID_EDIT_COPY: usize = 2004;
+pub const ID_EDIT_PASTE: usize = 2005;
+pub const ID_EDIT_CUT_APPEND: usize = 2006;
+pub const ID_EDIT_COPY_APPEND: usize = 2007;
+pub const ID_EDIT_DELETE_LINE: usize = 2008;
+pub const ID_EDIT_DUP_LINE: usize = 2009;
+pub const ID_EDIT_MOVE_UP: usize = 2010;
+pub const ID_EDIT_MOVE_DOWN: usize = 2011;
+pub const ID_EDIT_JOIN_LINES: usize = 2012;
+pub const ID_EDIT_INDENT: usize = 2013;
+pub const ID_EDIT_UNINDENT: usize = 2014;
+pub const ID_EDIT_LINE_COMMENT: usize = 2015;
+pub const ID_EDIT_BLOCK_COMMENT: usize = 2016;
+pub const ID_EDIT_UPPER: usize = 2017;
+pub const ID_EDIT_LOWER: usize = 2018;
+pub const ID_EDIT_CAPITALIZE: usize = 2019;
+pub const ID_EDIT_INVERT_CASE: usize = 2020;
+pub const ID_EDIT_HALFWIDTH: usize = 2021;
+pub const ID_EDIT_FULLWIDTH: usize = 2022;
+pub const ID_EDIT_DEL_BLANK: usize = 2023;
+pub const ID_EDIT_DEL_LEAD_WS: usize = 2024;
+pub const ID_EDIT_DEL_TAIL_WS: usize = 2025;
+pub const ID_EDIT_DEL_TO_HEAD: usize = 2026;
+pub const ID_EDIT_DEL_TO_END: usize = 2027;
+pub const ID_EDIT_TAB_TO_SPACE: usize = 2028;
+pub const ID_EDIT_SPACE_TO_TAB: usize = 2029;
+pub const ID_EDIT_INSERT_DATE: usize = 2030;
+pub const ID_EDIT_INSERT_TIME: usize = 2031;
+pub const ID_EDIT_READONLY: usize = 2032;
+pub const ID_EDIT_HEX_MODE: usize = 2033;
+pub const ID_EDIT_DEL_DUP_KEEP: usize = 2034;
+pub const ID_EDIT_TRANSPOSE: usize = 2035;
+pub const ID_EDIT_ALIGN_LEFT: usize = 2036;
+pub const ID_EDIT_ALIGN_CENTER: usize = 2037;
+pub const ID_EDIT_ALIGN_RIGHT: usize = 2038;
+pub const ID_EDIT_PASTE_TAIL: usize = 2039;
+pub const ID_EDIT_NEWLINE_AFTER: usize = 2040;
+pub const ID_EDIT_NEWLINE_BEFORE: usize = 2041;
+pub const ID_EDIT_MONITOR_CLIP: usize = 2042;
+
+pub const ID_SEL_ALL: usize = 3001;
+pub const ID_SEL_WORD: usize = 3002;
+pub const ID_SEL_QUICK_NEXT: usize = 3003;
+pub const ID_SEL_BRACE: usize = 3004;
+pub const ID_SEL_TO_BRACE: usize = 3005;
+pub const ID_SEL_JUMP_OUT_PAIR: usize = 3006;
+pub const ID_SEL_SPLIT_LINES: usize = 3007;
+pub const ID_SEL_ADD_CARET_UP: usize = 3008;
+pub const ID_SEL_ADD_CARET_DOWN: usize = 3009;
+pub const ID_SEL_ADD_ALL: usize = 3010;
+
+pub const ID_VIEW_ZOOM_IN: usize = 4001;
+pub const ID_VIEW_ZOOM_OUT: usize = 4002;
+pub const ID_VIEW_ZOOM_RESET: usize = 4003;
+pub const ID_VIEW_FOLD_ALL: usize = 4004;
+pub const ID_VIEW_UNFOLD_ALL: usize = 4005;
+pub const ID_VIEW_FOLD_L2: usize = 4006;
+pub const ID_VIEW_FOLD_L3: usize = 4007;
+pub const ID_VIEW_FOLD_L4: usize = 4008;
+pub const ID_VIEW_INDENT_GUIDES: usize = 4009;
+pub const ID_VIEW_WHITESPACE: usize = 4010;
+pub const ID_VIEW_COL_MARKER: usize = 4013;
+pub const ID_VIEW_HIGHLIGHT_SEL: usize = 4014;
+pub const ID_VIEW_WORD_WRAP: usize = 4015;
+pub const ID_VIEW_FULLSCREEN: usize = 4011;
+pub const ID_VIEW_FOCUS_MODE: usize = 4012;
+pub const ID_DOCK_FILES: usize = 4020;
+pub const ID_DOCK_OPEN: usize = 4021;
+pub const ID_DOCK_OUTLINE: usize = 4022;
+pub const ID_DOCK_BOOKMARKS: usize = 4023;
+pub const ID_DOCK_SNIPPETS: usize = 4026;
+pub const ID_DOCK_TOGGLE: usize = 4024;
+pub const ID_PANEL_CLOSE: usize = 4025;
+
+pub const ID_FIND_OPEN: usize = 5001;
+pub const ID_FIND_REPLACE: usize = 5002;
+pub const ID_FIND_NEXT: usize = 5003;
+pub const ID_FIND_PREV: usize = 5012;
+pub const ID_FIND_ALL: usize = 5009;
+pub const ID_FIND_IN_FILES: usize = 5010;
+pub const ID_FIND_GOTO_ANYTHING: usize = 5011;
+pub const ID_FIND_GOTO_LINE: usize = 5004;
+pub const ID_MARKER_TOGGLE: usize = 5005;
+pub const ID_MARKER_NEXT: usize = 5006;
+pub const ID_MARKER_PREV: usize = 5007;
+pub const ID_MARKER_CLEAR: usize = 5008;
+
+pub const ID_ENC_UTF8: usize = 6001;
+pub const ID_ENC_UTF8_BOM: usize = 6002;
+pub const ID_ENC_GBK: usize = 6003;
+pub const ID_ENC_UTF16LE: usize = 6004;
+pub const ID_ENC_UTF16BE: usize = 6005;
+pub const ID_EOL_CRLF: usize = 6006;
+pub const ID_EOL_LF: usize = 6007;
+pub const ID_TOOL_SORT_ASC: usize = 6010;
+pub const ID_TOOL_SORT_DESC: usize = 6011;
+pub const ID_TOOL_SORT_DEDUP: usize = 6012;
+pub const ID_TOOL_SUM_SEL: usize = 6013;
+pub const ID_TOOL_SEQ_NUM: usize = 6014;
+pub const ID_TOOL_B64_ENC: usize = 6015;
+pub const ID_TOOL_B64_DEC: usize = 6016;
+pub const ID_TOOL_STATS: usize = 6017;
+pub const ID_TOOL_DIFF: usize = 6018;
+pub const ID_TOOL_ENCRYPT: usize = 6019;
+pub const ID_TOOL_DECRYPT: usize = 6020;
+
+pub const ID_WIN_NEXT_TAB: usize = 7001;
+pub const ID_WIN_PREV_TAB: usize = 7002;
+pub const ID_WIN_CLONE: usize = 7003;
+pub const ID_WIN_TOPMOST: usize = 7004;
+pub const ID_WIN_TRANS_100: usize = 7005;
+pub const ID_WIN_TRANS_85: usize = 7006;
+pub const ID_WIN_TRANS_70: usize = 7007;
+
+pub const ID_HELP_ABOUT: usize = 8001;
+
+pub const ID_THEME_BASE: usize = 10000;
+pub const ID_SYNTAX_BASE: usize = 11000;
+
+fn wide(s: &str) -> Vec<u16> {
+    OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+}
+
+unsafe fn add_item(menu: HMENU, id: usize, text: &str) {
+    let w = wide(text);
+    let _ = AppendMenuW(menu, MF_STRING, id, PCWSTR(w.as_ptr()));
+}
+
+unsafe fn add_sep(menu: HMENU) {
+    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+}
+
+unsafe fn add_sub(parent: HMENU, sub: HMENU, text: &str) {
+    let w = wide(text);
+    let _ = AppendMenuW(parent, MF_POPUP, sub.0 as usize, PCWSTR(w.as_ptr()));
+}
+
+pub fn attach_menu(hwnd: HWND, themes: &[String], syntaxes: &[String]) {
+    unsafe {
+        let bar = CreateMenu().unwrap();
+
+        let m_file = CreatePopupMenu().unwrap();
+        add_item(m_file, ID_FILE_NEW, "新建(&N)\tCtrl+N");
+        add_item(m_file, ID_FILE_OPEN, "打开(&O)...\tCtrl+O");
+        add_item(m_file, ID_FILE_OPEN_WORKSPACE, "打开文件夹...");
+        add_item(m_file, ID_FILE_REOPEN_CLOSED, "恢复刚关闭的文件\tCtrl+Shift+T");
+        add_item(m_file, ID_FILE_RELOAD, "重新载入(&R)\tF5");
+        add_sep(m_file);
+        add_item(m_file, ID_FILE_SAVE, "保存(&S)\tCtrl+S");
+        add_item(m_file, ID_FILE_SAVE_AS, "另存为(&A)...\tCtrl+Shift+S");
+        add_item(m_file, ID_FILE_SAVE_ALL, "全部保存");
+        add_sep(m_file);
+        add_item(m_file, ID_FILE_COPY_PATH, "复制完整路径");
+        add_item(m_file, ID_FILE_COPY_NAME, "复制文件名");
+        add_item(m_file, ID_FILE_OPEN_FOLDER, "打开所在文件夹");
+        add_sep(m_file);
+        add_item(m_file, ID_FILE_CLOSE, "关闭(&C)\tCtrl+W");
+        add_item(m_file, ID_FILE_CLOSE_OTHERS, "关闭其它窗口");
+        add_item(m_file, ID_FILE_CLOSE_LEFT, "关闭左侧窗口");
+        add_item(m_file, ID_FILE_CLOSE_RIGHT, "关闭右侧窗口");
+        add_item(m_file, ID_FILE_CLOSE_ALL, "关闭全部");
+        add_sep(m_file);
+        add_item(m_file, ID_FILE_EXIT, "退出(&X)\tAlt+F4");
+        add_sub(bar, m_file, "文件(&F)");
+
+        let m_edit = CreatePopupMenu().unwrap();
+        add_item(m_edit, ID_EDIT_UNDO, "撤销(&U)\tCtrl+Z");
+        add_item(m_edit, ID_EDIT_REDO, "重做(&R)\tCtrl+Y");
+        add_sep(m_edit);
+        add_item(m_edit, ID_EDIT_CUT, "剪切(&T)\tCtrl+X");
+        add_item(m_edit, ID_EDIT_COPY, "复制(&C)\tCtrl+C");
+        add_item(m_edit, ID_EDIT_PASTE, "粘贴(&P)\tCtrl+V");
+        add_item(m_edit, ID_EDIT_CUT_APPEND, "剪切并追加");
+        add_item(m_edit, ID_EDIT_COPY_APPEND, "复制并追加");
+        add_sep(m_edit);
+        let m_line = CreatePopupMenu().unwrap();
+        add_item(m_line, ID_EDIT_DUP_LINE, "复制当前行\tCtrl+J");
+        add_item(m_line, ID_EDIT_DELETE_LINE, "删除当前行\tCtrl+L");
+        add_item(m_line, ID_EDIT_MOVE_UP, "上移当前行\tAlt+Up");
+        add_item(m_line, ID_EDIT_MOVE_DOWN, "下移当前行\tAlt+Down");
+        add_item(m_line, ID_EDIT_JOIN_LINES, "合并行");
+        add_item(m_line, ID_EDIT_INDENT, "增加缩进\tCtrl+I");
+        add_item(m_line, ID_EDIT_UNINDENT, "减少缩进\tCtrl+Shift+I");
+        add_item(m_line, ID_EDIT_LINE_COMMENT, "行注释/取消注释\tCtrl+/");
+        add_item(m_line, ID_EDIT_BLOCK_COMMENT, "块注释/取消注释\tCtrl+Shift+/");
+        add_sub(m_edit, m_line, "行与注释(&L)");
+
+        let m_del = CreatePopupMenu().unwrap();
+        add_item(m_del, ID_EDIT_DEL_BLANK, "删除空行");
+        add_item(m_del, ID_EDIT_DEL_DUP_KEEP, "删除重复行（保序）");
+        add_item(m_del, ID_EDIT_DEL_LEAD_WS, "删除行首空白");
+        add_item(m_del, ID_EDIT_DEL_TAIL_WS, "删除行尾空白");
+        add_item(m_del, ID_EDIT_DEL_TO_HEAD, "删除至行首");
+        add_item(m_del, ID_EDIT_DEL_TO_END, "删除至行尾");
+        add_sub(m_edit, m_del, "删除空白(&D)");
+
+        let m_fmt = CreatePopupMenu().unwrap();
+        add_item(m_fmt, ID_EDIT_UPPER, "转为大写\tCtrl+U");
+        add_item(m_fmt, ID_EDIT_LOWER, "转为小写\tCtrl+Shift+U");
+        add_item(m_fmt, ID_EDIT_CAPITALIZE, "首字母大写");
+        add_item(m_fmt, ID_EDIT_INVERT_CASE, "大小写反转");
+        add_sep(m_fmt);
+        add_item(m_fmt, ID_EDIT_HALFWIDTH, "全角转半角");
+        add_item(m_fmt, ID_EDIT_FULLWIDTH, "半角转全角");
+        add_sep(m_fmt);
+        add_item(m_fmt, ID_EDIT_TAB_TO_SPACE, "Tab 转为 4 空格");
+        add_item(m_fmt, ID_EDIT_SPACE_TO_TAB, "4 空格转为 Tab");
+        add_sep(m_fmt);
+        add_item(m_fmt, ID_EDIT_ALIGN_LEFT, "左对齐");
+        add_item(m_fmt, ID_EDIT_ALIGN_CENTER, "居中对齐");
+        add_item(m_fmt, ID_EDIT_ALIGN_RIGHT, "右对齐");
+        add_item(m_fmt, ID_EDIT_TRANSPOSE, "交换字符\tCtrl+T");
+        add_sub(m_edit, m_fmt, "转换格式(&F)");
+
+        add_sep(m_edit);
+        add_item(m_edit, ID_EDIT_PASTE_TAIL, "粘贴到行尾");
+        add_item(m_edit, ID_EDIT_NEWLINE_AFTER, "下方插入空行\tCtrl+Enter");
+        add_item(m_edit, ID_EDIT_NEWLINE_BEFORE, "上方插入空行\tCtrl+Shift+Enter");
+        add_item(m_edit, ID_EDIT_INSERT_DATE, "插入当前日期");
+        add_item(m_edit, ID_EDIT_INSERT_TIME, "插入当前时间");
+        add_item(m_edit, ID_EDIT_MONITOR_CLIP, "切换剪贴板监视器");
+        add_item(m_edit, ID_EDIT_READONLY, "切换只读保护");
+        add_item(m_edit, ID_EDIT_HEX_MODE, "切换十六进制视图 (HEX)");
+        add_sub(bar, m_edit, "编辑(&E)");
+
+        let m_sel = CreatePopupMenu().unwrap();
+        add_item(m_sel, ID_SEL_ALL, "全选(&A)\tCtrl+A");
+        add_item(m_sel, ID_SEL_WORD, "选择当前单词\tAlt+W");
+        add_item(m_sel, ID_SEL_QUICK_NEXT, "选择下一处相同词\tCtrl+D");
+        add_item(m_sel, ID_SEL_ADD_ALL, "全选所有匹配加多光标\tCtrl+Shift+D");
+        add_sep(m_sel);
+        add_item(m_sel, ID_SEL_SPLIT_LINES, "选区拆分为多行光标\tCtrl+Shift+L");
+        add_item(m_sel, ID_SEL_ADD_CARET_UP, "向上添加光标\tCtrl+Alt+Up");
+        add_item(m_sel, ID_SEL_ADD_CARET_DOWN, "向下添加光标\tCtrl+Alt+Down");
+        add_sep(m_sel);
+        add_item(m_sel, ID_SEL_BRACE, "跳到匹配括号\tCtrl+]");
+        add_item(m_sel, ID_SEL_TO_BRACE, "选中到匹配括号\tCtrl+Shift+]");
+        add_item(m_sel, ID_SEL_JUMP_OUT_PAIR, "跳出括号/引号\tCtrl+`");
+        add_sub(bar, m_sel, "选择(&S)");
+
+        let m_view = CreatePopupMenu().unwrap();
+        add_item(m_view, ID_VIEW_ZOOM_IN, "放大字体\tCtrl+=");
+        add_item(m_view, ID_VIEW_ZOOM_OUT, "缩小字体\tCtrl+-");
+        add_item(m_view, ID_VIEW_ZOOM_RESET, "重置字体\tCtrl+0");
+        add_sep(m_view);
+        add_item(m_view, ID_VIEW_INDENT_GUIDES, "显示缩进参考线");
+        add_item(m_view, ID_VIEW_WHITESPACE, "显示空白字符与换行符");
+        add_item(m_view, ID_VIEW_COL_MARKER, "显示 80 列标线");
+        add_item(m_view, ID_VIEW_HIGHLIGHT_SEL, "选中词全篇高亮");
+        add_item(m_view, ID_VIEW_WORD_WRAP, "自动换行\tAlt+Z");
+        add_item(m_view, ID_VIEW_FOCUS_MODE, "专注模式\tCtrl+K");
+        add_item(m_view, ID_VIEW_FULLSCREEN, "全屏切换\tF11");
+        add_sep(m_view);
+        let m_dock = CreatePopupMenu().unwrap();
+        add_item(m_dock, ID_DOCK_TOGGLE, "显示/隐藏侧栏\tCtrl+B");
+        add_sep(m_dock);
+        add_item(m_dock, ID_DOCK_FILES, "文件管理器");
+        add_item(m_dock, ID_DOCK_OPEN, "打开的文件");
+        add_item(m_dock, ID_DOCK_OUTLINE, "大纲视图");
+        add_item(m_dock, ID_DOCK_BOOKMARKS, "书签管理器");
+        add_item(m_dock, ID_DOCK_SNIPPETS, "代码片段");
+        add_item(m_dock, ID_PANEL_CLOSE, "关闭底部结果面板");
+        add_sub(m_view, m_dock, "停靠面板(&D)");
+        add_sep(m_view);
+        let m_fold = CreatePopupMenu().unwrap();
+        add_item(m_fold, ID_VIEW_FOLD_ALL, "折叠全部");
+        add_item(m_fold, ID_VIEW_UNFOLD_ALL, "展开全部");
+        add_sep(m_fold);
+        add_item(m_fold, ID_VIEW_FOLD_L2, "折叠至第 2 级");
+        add_item(m_fold, ID_VIEW_FOLD_L3, "折叠至第 3 级");
+        add_item(m_fold, ID_VIEW_FOLD_L4, "折叠至第 4 级");
+        add_sub(m_view, m_fold, "代码折叠(&F)");
+        add_sep(m_view);
+
+        let m_theme = CreatePopupMenu().unwrap();
+        for (i, t) in themes.iter().enumerate() {
+            let label = t.strip_suffix(".ini").unwrap_or(t);
+            add_item(m_theme, ID_THEME_BASE + i, label);
+        }
+        add_sub(m_view, m_theme, "配色主题(&T)");
+
+        let m_syntax = CreatePopupMenu().unwrap();
+        for (i, s) in syntaxes.iter().enumerate() {
+            let label = s.strip_suffix(".mac").unwrap_or(s);
+            add_item(m_syntax, ID_SYNTAX_BASE + i, label);
+        }
+        add_sub(m_view, m_syntax, "语法高亮(&Y)");
+        add_sub(bar, m_view, "查看(&V)");
+
+        let m_find = CreatePopupMenu().unwrap();
+        add_item(m_find, ID_FIND_OPEN, "查找(&F)...\tCtrl+F");
+        add_item(m_find, ID_FIND_REPLACE, "替换(&R)...\tCtrl+H");
+        add_item(m_find, ID_FIND_NEXT, "查找下一个(&N)\tF3");
+        add_item(m_find, ID_FIND_PREV, "查找上一个(&P)\tShift+F3");
+        add_item(m_find, ID_FIND_ALL, "查找全部（当前文件）");
+        add_item(m_find, ID_FIND_IN_FILES, "在文件夹中查找...\tCtrl+Shift+F");
+        add_sep(m_find);
+        add_item(m_find, ID_FIND_GOTO_ANYTHING, "快速跳转 (Goto Anything)\tCtrl+P");
+        add_item(m_find, ID_FIND_GOTO_LINE, "转到行(&G)...\tCtrl+G");
+        add_sep(m_find);
+        add_item(m_find, ID_MARKER_TOGGLE, "切换书签\tCtrl+F2");
+        add_item(m_find, ID_MARKER_NEXT, "下一个书签\tF2");
+        add_item(m_find, ID_MARKER_PREV, "上一个书签\tShift+F2");
+        add_item(m_find, ID_MARKER_CLEAR, "清除全部书签");
+        add_sub(bar, m_find, "查找(&S)");
+
+        let m_tool = CreatePopupMenu().unwrap();
+        let m_enc = CreatePopupMenu().unwrap();
+        add_item(m_enc, ID_ENC_UTF8, "UTF-8");
+        add_item(m_enc, ID_ENC_UTF8_BOM, "UTF-8 BOM");
+        add_item(m_enc, ID_ENC_GBK, "GBK");
+        add_item(m_enc, ID_ENC_UTF16LE, "UTF-16 LE");
+        add_item(m_enc, ID_ENC_UTF16BE, "UTF-16 BE");
+        add_sub(m_tool, m_enc, "转换文件编码(&E)");
+        let m_eol = CreatePopupMenu().unwrap();
+        add_item(m_eol, ID_EOL_CRLF, "Windows (CRLF)");
+        add_item(m_eol, ID_EOL_LF, "Unix (LF)");
+        add_sub(m_tool, m_eol, "转换换行符(&L)");
+        add_sep(m_tool);
+        add_item(m_tool, ID_TOOL_SORT_ASC, "排序（升序）\tF9");
+        add_item(m_tool, ID_TOOL_SORT_DESC, "排序（降序）\tShift+F9");
+        add_item(m_tool, ID_TOOL_SORT_DEDUP, "排序并去重");
+        add_item(m_tool, ID_TOOL_SEQ_NUM, "生成行序号");
+        add_item(m_tool, ID_TOOL_SUM_SEL, "选区数字求和");
+        add_sep(m_tool);
+        add_item(m_tool, ID_TOOL_B64_ENC, "Base64 编码");
+        add_item(m_tool, ID_TOOL_B64_DEC, "Base64 解码");
+        add_item(m_tool, ID_TOOL_ENCRYPT, "文本加密");
+        add_item(m_tool, ID_TOOL_DECRYPT, "文本解密");
+        add_sep(m_tool);
+        add_item(m_tool, ID_TOOL_STATS, "文档字数统计");
+        add_item(m_tool, ID_TOOL_DIFF, "文件差异对比 (Diff)...");
+        add_sub(bar, m_tool, "工具(&T)");
+
+        let m_win = CreatePopupMenu().unwrap();
+        add_item(m_win, ID_WIN_NEXT_TAB, "下一个标签\tCtrl+Tab");
+        add_item(m_win, ID_WIN_PREV_TAB, "上一个标签\tCtrl+Shift+Tab");
+        add_sep(m_win);
+        add_item(m_win, ID_WIN_CLONE, "克隆当前标签");
+        add_item(m_win, ID_WIN_TOPMOST, "窗口置顶切换");
+        add_sep(m_win);
+        add_item(m_win, ID_WIN_TRANS_100, "透明度 100%（不透明）");
+        add_item(m_win, ID_WIN_TRANS_85, "透明度 85%");
+        add_item(m_win, ID_WIN_TRANS_70, "透明度 70%");
+        add_sub(bar, m_win, "窗口(&W)");
+
+        let m_help = CreatePopupMenu().unwrap();
+        add_item(m_help, ID_HELP_ABOUT, "关于 MiniEdit");
+        add_sub(bar, m_help, "帮助(&H)");
+
+        let _ = SetMenu(hwnd, bar);
+    }
+}

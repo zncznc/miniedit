@@ -27,6 +27,11 @@ if [ -z "$MAKENSIS" ] || [ ! -x "$MAKENSIS" ]; then
   exit 1
 fi
 
+if [ ! -f "vendor/MicrosoftEdgeWebView2RuntimeInstallerX64.exe" ]; then
+  mkdir -p vendor
+  curl -fsSL "https://go.microsoft.com/fwlink/?linkid=2124701" -o vendor/MicrosoftEdgeWebView2RuntimeInstallerX64.exe
+fi
+
 "$MAKENSIS" installer.nsi
 
 ls -lh ../dist-shell/

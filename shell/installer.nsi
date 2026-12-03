@@ -4,7 +4,7 @@
 !include "FileFunc.nsh"
 
 !define APPNAME "MiniEdit"
-!define VERSION "1.5.1"
+!define VERSION "1.6.2"
 !define PUBLISHER "MiniEdit"
 !define EXE "MiniEdit.exe"
 
@@ -13,8 +13,7 @@ OutFile "..\dist-shell\miniedit_${VERSION}_setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\MiniEdit"
 InstallDirRegKey HKCU "Software\MiniEdit" "InstallDir"
 RequestExecutionLevel user
-SetCompressor /SOLID lzma
-SetCompressorDictSize 32
+SetCompressor lzma
 BrandingText "${APPNAME} ${VERSION}"
 
 !define MUI_ABORTWARNING
@@ -84,6 +83,39 @@ Section "安装" SecMain
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\MiniEdit" "EstimatedSize" $0
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\MiniEdit" "NoModify" 1
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\MiniEdit" "NoRepair" 1
+
+  ; 检测 WebView2 运行时（Win10 部分系统未预装），缺失时自动静默安装随包附带的官方引导程序
+  SetRegView 64
+  ReadRegStr $1 HKLM "SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" "pv"
+  StrCmp $1 "" 0 wv2_check_ver
+  ReadRegStr $1 HKLM "SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" "pv"
+  StrCmp $1 "" 0 wv2_check_ver
+  ReadRegStr $1 HKCU "SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" "pv"
+  StrCmp $1 "" 0 wv2_check_ver
+  SetRegView 32
+  ReadRegStr $1 HKLM "SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" "pv"
+  StrCmp $1 "" 0 wv2_check_ver
+  ReadRegStr $1 HKCU "SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" "pv"
+  StrCmp $1 "" wv2_install wv2_check_ver
+
+  wv2_check_ver:
+    StrCmp $1 "0.0.0.0" wv2_install wv2_done
+
+  wv2_install:
+    DetailPrint "正在离线安装 Microsoft Edge WebView2 运行时（请稍候）..."
+    InitPluginsDir
+    SetOutPath "$PLUGINSDIR"
+    SetCompress off
+    File "vendor\MicrosoftEdgeWebView2RuntimeInstallerX64.exe"
+    SetCompress auto
+    ExecWait '"$PLUGINSDIR\MicrosoftEdgeWebView2RuntimeInstallerX64.exe" /silent /install' $2
+    SetOutPath "$INSTDIR"
+    StrCmp $2 "0" wv2_done
+    IfSilent wv2_done
+    MessageBox MB_OK|MB_ICONEXCLAMATION "WebView2 运行时自动安装未完成（退出码 $2）。$\r$\n$\r$\n请尝试以管理员身份重新运行安装程序，或手动安装 Microsoft Edge WebView2 Runtime。"
+
+  wv2_done:
+    SetRegView lastused
 SectionEnd
 
 Section "Uninstall"

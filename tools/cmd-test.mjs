@@ -117,12 +117,37 @@ t('选择到匹配括号内容', 'cm_select_topair', 'f(a+b)', [1, 1], { sel: [2
   else fails.push(`插入日期格式：实得 ${JSON.stringify(st.text)}`);
 }
 
+// ---- 1.6.0 新增 EverEdit P0 命令 ----
+t('首字母大写', 'cm_edit_capitalize', 'hello WORLD', [0, 11], { text: 'Hello World', sel: [0, 11] });
+t('删除行首空白', 'cm_delete_leadingspace', '  a\n\tb\nc', [0, 8], { text: 'a\nb\nc' });
+t('删除到行尾', 'cm_delete_toendofline', 'abc def\nghi', [3, 3], { text: 'abc\nghi', sel: [3, 3] });
+t('删除到行首', 'cm_delete_toheadofline', 'abc def\nghi', [4, 4], { text: 'def\nghi', sel: [0, 0] });
+t('选中当前行', 'cm_select_line', 'first\nsecond\nthird', [8, 8], { sel: [6, 12] });
+t('跳出当前括号', 'cm_move_jumpoutofpair', 'fn(a + b)', [4, 4], { sel: [9, 9] });
+t('为选中行添加序号', 'cm_tool_sequence', 'alpha\nbeta', [0, 10], { text: '1. alpha\n2. beta' });
+t('标准ID删除空白行', 'cm_delete_blanklines', 'a\n\nb', [0, 4], { text: 'a\nb' });
+{
+  const { host, st } = makeHost('价格 12.5 和 7.5 元', [0, 15]);
+  COMMANDS.get('cm_tool_sumsel').run(host);
+  if (st.toasts.some((m) => m.includes('20'))) pass++;
+  else fails.push(`选区求和：实得 ${JSON.stringify(st.toasts)}`);
+}
+{
+  const { host, st } = makeHost('', [0, 0]);
+  COMMANDS.get('cm_insert_time').run(host);
+  if (/^\d{2}:\d{2}:\d{2}$/.test(st.text)) pass++;
+  else fails.push(`插入时间格式：实得 ${JSON.stringify(st.text)}`);
+}
+
 // ---- 委托类命令必须把动作转给 app ----
 for (const [id, act] of [
   ['cm_file_save', 'save'],
   ['cm_find', 'find'],
   ['cm_folding_foldall', 'fold-all'],
   ['cm_goto_anything', 'palette'],
+  ['cm_file_open_recently_closed', 'reopen-closed'],
+  ['cm_doc_focusmode', 'focus-mode'],
+  ['cm_marker_deleteall', 'bookmark-clear'],
 ]) {
   const { host, st } = makeHost('x', [0, 0]);
   COMMANDS.get(id).run(host);

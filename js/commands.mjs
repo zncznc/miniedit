@@ -421,6 +421,95 @@ def('cm_tool_sortdec', '降序排序', ['S+F9'], (h) => h.apply((d) => {
 
 def('cm_tool_sort', '排序（升序，同 F9）', ['C+F9'], (h) => COMMANDS.get('cm_tool_sortasc').run(h));
 
+// ---------- 1.6.0 新增：EverEdit P0 高频命令 ----------
+
+def('cm_file_open_recently_closed', '恢复最近关闭的标签', ['CS+T'], (h) => h.act('reopen-closed'));
+def('cm_file_closeleft', '关闭左侧标签', [], (h) => h.act('close-left'));
+def('cm_file_closeright', '关闭右侧标签', [], (h) => h.act('close-right'));
+def('cm_doc_copypath', '复制文件路径', [], (h) => h.act('copy-path'));
+def('cm_doc_copyfilename', '复制文件名', [], (h) => h.act('copy-filename'));
+def('cm_doc_focusmode', '专注模式', ['C+K,F'], (h) => h.act('focus-mode'));
+def('cm_marker_deleteall', '清除全部书签', [], (h) => h.act('bookmark-clear'));
+
+def('cm_edit_capitalize', '单词首字母大写', [], (h) => h.apply((d) => {
+  const [s, e] = d.start === d.end ? (wordAt(d.text, d.start) || [d.start, d.end]) : [d.start, d.end];
+  if (s === e) return null;
+  const rep = d.text.slice(s, e).replace(/\b([A-Za-z])([A-Za-z]*)/g, (_, a, b) => a.toUpperCase() + b.toLowerCase());
+  return { text: d.text.slice(0, s) + rep + d.text.slice(e), start: s, end: s + rep.length };
+}));
+
+def('cm_delete_leadingspace', '删除行首空白', [], (h) => h.apply((d) => {
+  const { a, b } = sortTarget(d);
+  const orig = d.text.slice(a, b);
+  const seg = orig.replace(/^[ \t]+/gm, '');
+  if (seg === orig) return null;
+  return { text: d.text.slice(0, a) + seg + d.text.slice(b), start: a, end: a + seg.length };
+}));
+
+def('cm_delete_toendofline', '删除到行尾', [], (h) => h.apply((d) => {
+  const e = lineEnd(d.text, d.end);
+  if (d.start === e) return null;
+  return { text: d.text.slice(0, d.start) + d.text.slice(e), start: d.start, end: d.start };
+}));
+
+def('cm_delete_toheadofline', '删除到行首', [], (h) => h.apply((d) => {
+  const a = lineStart(d.text, d.start);
+  if (a === d.start) return null;
+  return { text: d.text.slice(0, a) + d.text.slice(d.start), start: a, end: a };
+}));
+
+def('cm_select_line', '选中当前行', [], (h) => {
+  const d = h.doc();
+  if (!d) return;
+  const a = lineStart(d.text, d.start);
+  const b = lineEnd(d.text, d.end);
+  h.setSel(a, b);
+});
+
+def('cm_move_jumpoutofpair', '跳出当前括号/引号', ['C+`'], (h) => {
+  const d = h.doc();
+  if (!d) return;
+  const closers = new Set([')', ']', '}', '"', "'", '`']);
+  for (let i = d.end; i < d.text.length; i++) {
+    if (closers.has(d.text[i])) {
+      h.setSel(i + 1, i + 1);
+      return;
+    }
+  }
+  h.toast('光标后没有可跳出的闭合括号或引号');
+});
+
+def('cm_insert_time', '插入当前时间', [], (h) => h.apply((d) => {
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  const s = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+  return { text: d.text.slice(0, d.start) + s + d.text.slice(d.end), start: d.start + s.length };
+}));
+
+def('cm_tool_sumsel', '选区数字求和', [], (h) => {
+  const d = h.doc();
+  if (!d) return;
+  const src = d.start === d.end ? d.text : d.text.slice(d.start, d.end);
+  const nums = src.match(/-?\d+(?:\.\d+)?/g);
+  if (!nums || !nums.length) { h.toast('选区中没有可求和的数字'); return; }
+  const sum = nums.reduce((acc, n) => acc + Number(n), 0);
+  const out = Number.isInteger(sum) ? String(sum) : String(Number(sum.toFixed(6)));
+  h.toast(`共 ${nums.length} 个数字，总和 = ${out}`);
+});
+
+def('cm_tool_sequence', '为选中行添加序号', [], (h) => h.apply((d) => {
+  const { a, b, lines } = sortTarget(d);
+  const seg = lines.map((l, i) => `${i + 1}. ${l}`).join('\n');
+  return { text: d.text.slice(0, a) + seg + d.text.slice(b), start: a, end: a + seg.length };
+}));
+
+// 原版 EverEdit 标准命令 ID（与下方 mx_* 兼容别名共用实现）
+def('cm_delete_blanklines', '删除空白行', [], (h) => COMMANDS.get('mx_delete_blanklines').run(h));
+def('cm_delete_duplicatedlines', '删除重复行（保留首次出现）', [], (h) => COMMANDS.get('mx_delete_duplicatelines').run(h));
+def('cm_delete_tailingspace', '删除行尾空白', [], (h) => COMMANDS.get('mx_trim_trailing').run(h));
+def('cm_base64_utf8_encode', 'Base64 编码选区 (UTF-8)', [], (h) => COMMANDS.get('mx_base64_encode').run(h));
+def('cm_base64_utf8_decode', 'Base64 解码选区 (UTF-8)', [], (h) => COMMANDS.get('mx_base64_decode').run(h));
+
 // 下面几条原版在「删除更多 / 扩展」菜单里，没有独立快捷键，这里给它们自己的 id
 def('mx_delete_blanklines', '删除空白行', [], (h) => h.apply((d) => {
   const { a, b, lines } = sortTarget(d);
