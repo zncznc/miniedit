@@ -1,6 +1,6 @@
 [package]
 name = "miniedit-native"
-version = "2.1.8"
+version = "2.1.9"
 edition = "2021"
 description = "MiniEdit 纯原生 Win32 + DirectWrite 版本（无浏览器依赖）"
 

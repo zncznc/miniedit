@@ -42,9 +42,9 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_WORD_WRAPPING_WRAP,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, EndPaint, InvalidateRect, ScreenToClient, CLEARTYPE_QUALITY,
-    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, FF_DONTCARE, FW_NORMAL, HFONT,
-    OUT_DEFAULT_PRECIS, PAINTSTRUCT,
+    BeginPaint, ClientToScreen, CreateFontW, EndPaint, InvalidateRect, ScreenToClient,
+    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, FF_DONTCARE, FW_NORMAL,
+    HFONT, OUT_DEFAULT_PRECIS, PAINTSTRUCT,
 };
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -66,11 +66,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     BM_GETCHECK, BS_AUTOCHECKBOX, BS_PUSHBUTTON, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT,
     ES_AUTOHSCROLL, GWLP_USERDATA, GWL_EXSTYLE, GWL_STYLE, HTCLIENT, HWND_TOP, IDC_ARROW,
     IDC_IBEAM, LWA_ALPHA, MSG, SWP_FRAMECHANGED, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE, WM_CHAR,
-    WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_DROPFILES, WM_HSCROLL,
+    WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_CREATE, WM_DESTROY, WM_DROPFILES, WM_HSCROLL,
     WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SETCURSOR, WM_SETFOCUS, WM_SETFONT,
-    WM_SIZE, WM_TIMER, WM_VSCROLL, WNDCLASSEXW, WS_BORDER, WS_CHILD, WS_EX_LAYERED,
-    WS_OVERLAPPEDWINDOW, WS_TABSTOP,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_SETCURSOR,
+    WM_SETFOCUS, WM_SETFONT, WM_SIZE, WM_TIMER, WM_VSCROLL, WNDCLASSEXW, WS_BORDER, WS_CHILD,
+    WS_EX_LAYERED, WS_OVERLAPPEDWINDOW, WS_TABSTOP,
 };
 
 use bundle::{ref_dir, ReferenceBundle};
@@ -1962,10 +1962,18 @@ impl EditorApp {
                     })
                     .map(|sig| format!("   |   提示: {}", sig))
                     .unwrap_or_default();
+                let sel_info = match d.selection_stats() {
+                    Some((chars, lines)) if lines > 1 => {
+                        format!("（已选 {} 字符, {} 行）", chars, lines)
+                    }
+                    Some((chars, _)) => format!("（已选 {} 字符）", chars),
+                    None => String::new(),
+                };
                 let status = format!(
-                    "行 {}, 列 {}   |   {}   |   {}   |   语法: {}   |   主题: {}   |   字号: {}px{}",
+                    "行 {}, 列 {}{}   |   {}   |   {}   |   语法: {}   |   主题: {}   |   字号: {}px{}",
                     d.caret.line + 1,
                     d.caret.col + 1,
+                    sel_info,
                     text::label(&d.encoding),
                     d.eol,
                     syn,
@@ -2291,6 +2299,13 @@ impl EditorApp {
                 self.monitor_clip = !self.monitor_clip;
                 if self.monitor_clip {
                     self.last_clip = clipboard::get_text(self.hwnd).unwrap_or_default();
+                }
+            }
+            menu::ID_EDIT_DELETE_SEL => {
+                if self.doc().has_selection() && !self.doc().read_only && !self.doc().hex_mode {
+                    self.doc_mut().delete_forward(now);
+                    self.update_title();
+                    self.redraw();
                 }
             }
             menu::ID_EDIT_DEL_LEAD_WS => {
@@ -2695,7 +2710,7 @@ impl EditorApp {
                 rfd::MessageDialog::new()
                     .set_title("关于 MiniEdit")
                     .set_description(
-                        "MiniEdit 2.1.8（原生 Win32 + DirectWrite 版）\n\n\
+                        "MiniEdit 2.1.9（原生 Win32 + DirectWrite 版）\n\n\
                          轻量级独立桌面代码编辑器，直接解释 syntax/*.mac 与 theme/*.ini 规则文件。",
                     )
                     .show();
@@ -3338,6 +3353,96 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 let _ = ReleaseCapture();
             }
             LRESULT(0)
+        }
+        WM_RBUTTONDOWN => {
+            let _ = SetFocus(hwnd);
+            let scale = (app.dpi / 96.0).max(1.0);
+            let x = (lparam.0 & 0xffff) as i16 as f32 / scale;
+            let y = ((lparam.0 >> 16) & 0xffff) as i16 as f32 / scale;
+            let mut pt = POINT::default();
+            let _ = GetCursorPos(&mut pt);
+
+            if y < TAB_BAR_H {
+                for (x0, x1, idx) in app.tab_rects.clone() {
+                    if x >= x0 && x <= x1 {
+                        app.active = idx;
+                        app.update_title();
+                        app.redraw();
+                        let has_path = app.tabs[idx].path.is_some();
+                        if let Some(cmd) = menu::show_tab_context_menu(
+                            hwnd,
+                            pt.x,
+                            pt.y,
+                            app.tabs.len(),
+                            idx,
+                            has_path,
+                        ) {
+                            app.handle_command(cmd);
+                        }
+                        break;
+                    }
+                }
+                return LRESULT(0);
+            }
+
+            let ed_top = app.editor_top();
+            let dock_w = app.dock_width();
+            let panel_h = app.panel_height();
+            let sb_h = if app.focus_mode { 0.0 } else { STATUS_BAR_H };
+            let ed_bottom = (app.client_dip().3 - sb_h - panel_h).max(ed_top);
+
+            if y >= ed_top && y < ed_bottom && x >= dock_w + GUTTER_W {
+                if let Some((sb_x, ..)) = app.vscroll_thumb_rect() {
+                    if x >= sb_x {
+                        return LRESULT(0);
+                    }
+                }
+                let pos = app.hit_test_editor(x, y);
+                if !app.doc().pos_in_selection(pos) {
+                    app.doc_mut().move_caret(pos, false);
+                    app.caret_visible = true;
+                    app.redraw();
+                }
+                let ctx = {
+                    let d = app.doc();
+                    menu::EditorContextState {
+                        has_selection: d.has_selection(),
+                        read_only: d.read_only,
+                        hex_mode: d.hex_mode,
+                        can_undo: d.can_undo(),
+                        can_redo: d.can_redo(),
+                    }
+                };
+                if let Some(cmd) = menu::show_editor_context_menu(hwnd, pt.x, pt.y, &ctx) {
+                    app.handle_command(cmd);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_CONTEXTMENU => {
+            if lparam.0 == -1 {
+                let scale = (app.dpi / 96.0).max(1.0);
+                let mut pt = POINT {
+                    x: ((app.dock_width() + GUTTER_W + 40.0) * scale) as i32,
+                    y: ((app.editor_top() + app.line_h) * scale) as i32,
+                };
+                let _ = ClientToScreen(hwnd, &mut pt);
+                let ctx = {
+                    let d = app.doc();
+                    menu::EditorContextState {
+                        has_selection: d.has_selection(),
+                        read_only: d.read_only,
+                        hex_mode: d.hex_mode,
+                        can_undo: d.can_undo(),
+                        can_redo: d.can_redo(),
+                    }
+                };
+                if let Some(cmd) = menu::show_editor_context_menu(hwnd, pt.x, pt.y, &ctx) {
+                    app.handle_command(cmd);
+                }
+                return LRESULT(0);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_MOUSEWHEEL => {
             let delta = ((wparam.0 >> 16) as i16) as f32 / 120.0;

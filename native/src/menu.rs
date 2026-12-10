@@ -5,7 +5,9 @@ use std::os::windows::ffi::OsStrExt;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateMenu, CreatePopupMenu, SetMenu, HMENU, MF_POPUP, MF_SEPARATOR, MF_STRING,
+    AppendMenuW, CreateMenu, CreatePopupMenu, DestroyMenu, SetMenu, TrackPopupMenu, HMENU,
+    MF_CHECKED, MF_ENABLED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, TPM_LEFTALIGN,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, TPM_TOPALIGN,
 };
 
 pub const ID_FILE_NEW: usize = 1001;
@@ -68,6 +70,7 @@ pub const ID_EDIT_PASTE_TAIL: usize = 2039;
 pub const ID_EDIT_NEWLINE_AFTER: usize = 2040;
 pub const ID_EDIT_NEWLINE_BEFORE: usize = 2041;
 pub const ID_EDIT_MONITOR_CLIP: usize = 2042;
+pub const ID_EDIT_DELETE_SEL: usize = 2043;
 
 pub const ID_SEL_ALL: usize = 3001;
 pub const ID_SEL_WORD: usize = 3002;
@@ -380,5 +383,114 @@ pub fn attach_menu(hwnd: HWND, themes: &[String], syntaxes: &[String]) {
         add_sub(bar, m_help, "帮助(&H)");
 
         let _ = SetMenu(hwnd, bar);
+    }
+}
+
+pub struct EditorContextState {
+    pub has_selection: bool,
+    pub read_only: bool,
+    pub hex_mode: bool,
+    pub can_undo: bool,
+    pub can_redo: bool,
+}
+
+unsafe fn add_item_state(menu: HMENU, id: usize, text: &str, enabled: bool, checked: bool) {
+    let w = wide(text);
+    let mut flags = MF_STRING;
+    flags |= if enabled { MF_ENABLED } else { MF_GRAYED };
+    if checked {
+        flags |= MF_CHECKED;
+    }
+    let _ = AppendMenuW(menu, flags, id, PCWSTR(w.as_ptr()));
+}
+
+pub fn show_editor_context_menu(
+    hwnd: HWND,
+    screen_x: i32,
+    screen_y: i32,
+    st: &EditorContextState,
+) -> Option<usize> {
+    unsafe {
+        let popup = CreatePopupMenu().ok()?;
+        let can_edit = !st.read_only && !st.hex_mode;
+
+        add_item_state(popup, ID_EDIT_UNDO, "撤销(&U)\tCtrl+Z", st.can_undo && can_edit, false);
+        add_item_state(popup, ID_EDIT_REDO, "重做(&R)\tCtrl+Y", st.can_redo && can_edit, false);
+        add_sep(popup);
+        add_item_state(popup, ID_EDIT_CUT, "剪切(&T)\tCtrl+X", st.has_selection && can_edit, false);
+        add_item_state(popup, ID_EDIT_COPY, "复制(&C)\tCtrl+C", st.has_selection, false);
+        add_item_state(popup, ID_EDIT_PASTE, "粘贴(&P)\tCtrl+V", can_edit, false);
+        add_item_state(popup, ID_EDIT_DELETE_SEL, "删除选中(&D)\tDel", st.has_selection && can_edit, false);
+        add_item_state(popup, ID_SEL_ALL, "全选(&A)\tCtrl+A", true, false);
+        add_sep(popup);
+
+        let sub_sel = CreatePopupMenu().ok()?;
+        add_item_state(sub_sel, ID_FIND_OPEN, "查找选中文本(&F)\tCtrl+F", st.has_selection, false);
+        add_item_state(sub_sel, ID_SEL_ADD_ALL, "选中所有匹配项\tCtrl+Shift+D", true, false);
+        add_item_state(sub_sel, ID_SEL_SPLIT_LINES, "拆分为多行光标\tCtrl+Shift+L", st.has_selection, false);
+        add_sep(sub_sel);
+        add_item_state(sub_sel, ID_EDIT_LINE_COMMENT, "切换行注释\tCtrl+/", can_edit, false);
+        add_item_state(sub_sel, ID_EDIT_BLOCK_COMMENT, "切换块注释\tCtrl+Shift+/", can_edit, false);
+        add_item_state(sub_sel, ID_EDIT_INDENT, "增加缩进\tTab", can_edit, false);
+        add_item_state(sub_sel, ID_EDIT_UNINDENT, "减少缩进\tShift+Tab", can_edit, false);
+        add_sep(sub_sel);
+        add_item_state(sub_sel, ID_EDIT_UPPER, "转为大写\tCtrl+U", st.has_selection && can_edit, false);
+        add_item_state(sub_sel, ID_EDIT_LOWER, "转为小写\tCtrl+L", st.has_selection && can_edit, false);
+        add_item_state(sub_sel, ID_EDIT_CAPITALIZE, "首字母大写", st.has_selection && can_edit, false);
+        add_item_state(sub_sel, ID_TOOL_SUM_SEL, "选区数字求和", st.has_selection, false);
+        add_item_state(sub_sel, ID_TOOL_B64_ENC, "Base64 编码", st.has_selection && can_edit, false);
+        add_item_state(sub_sel, ID_TOOL_B64_DEC, "Base64 解码", st.has_selection && can_edit, false);
+        add_sub(popup, sub_sel, "选中文字操作(&S)");
+
+        add_sep(popup);
+        add_item_state(popup, ID_MARKER_TOGGLE, "切换书签(&B)\tCtrl+F2", true, false);
+        add_item_state(popup, ID_EDIT_READONLY, "只读模式(&O)", true, st.read_only);
+
+        let cmd = TrackPopupMenu(
+            popup,
+            TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            screen_x,
+            screen_y,
+            0,
+            hwnd,
+            None,
+        );
+        let _ = DestroyMenu(popup);
+        if cmd.0 > 0 { Some(cmd.0 as usize) } else { None }
+    }
+}
+
+pub fn show_tab_context_menu(
+    hwnd: HWND,
+    screen_x: i32,
+    screen_y: i32,
+    tab_count: usize,
+    tab_idx: usize,
+    has_path: bool,
+) -> Option<usize> {
+    unsafe {
+        let popup = CreatePopupMenu().ok()?;
+        add_item_state(popup, ID_FILE_CLOSE, "关闭当前标签(&C)\tCtrl+W", true, false);
+        add_item_state(popup, ID_FILE_CLOSE_OTHERS, "关闭其他标签(&O)", tab_count > 1, false);
+        add_item_state(popup, ID_FILE_CLOSE_LEFT, "关闭左侧标签", tab_idx > 0, false);
+        add_item_state(popup, ID_FILE_CLOSE_RIGHT, "关闭右侧标签", tab_idx + 1 < tab_count, false);
+        add_sep(popup);
+        add_item_state(popup, ID_FILE_SAVE, "保存(&S)\tCtrl+S", true, false);
+        add_item_state(popup, ID_WIN_CLONE, "克隆标签", true, false);
+        add_item_state(popup, ID_FILE_COPY_PATH, "复制完整路径", has_path, false);
+        add_item_state(popup, ID_FILE_COPY_NAME, "复制文件名", true, false);
+        add_item_state(popup, ID_FILE_OPEN_FOLDER, "在资源管理器中打开", has_path, false);
+
+        let cmd = TrackPopupMenu(
+            popup,
+            TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            screen_x,
+            screen_y,
+            0,
+            hwnd,
+            None,
+        );
+        let _ = DestroyMenu(popup);
+        if cmd.0 > 0 { Some(cmd.0 as usize) } else { None }
     }
 }

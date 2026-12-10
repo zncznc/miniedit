@@ -236,6 +236,32 @@ impl Document {
         self.anchor != self.caret
     }
 
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn pos_in_selection(&self, pos: Pos) -> bool {
+        if !self.has_selection() {
+            return false;
+        }
+        let (s, e) = self.selection_range();
+        pos >= s && pos <= e
+    }
+
+    pub fn selection_stats(&self) -> Option<(usize, usize)> {
+        if !self.has_selection() {
+            return None;
+        }
+        let (s, e) = self.selection_range();
+        let chars = self.selected_text().chars().count();
+        let lines = e.line.saturating_sub(s.line) + 1;
+        Some((chars, lines))
+    }
+
     fn push_undo(&mut self, now_ms: u64, force: bool) {
         if !force && now_ms.saturating_sub(self.last_edit_ms) < 600 && !self.undo.is_empty() {
             self.last_edit_ms = now_ms;
@@ -1507,5 +1533,11 @@ mod tests {
         assert_eq!(d3.caret.line, 2);
         assert!(d3.find_prev_opt("abc", true, false));
         assert_eq!(d3.caret.line, 1);
+
+        d3.anchor = Pos { line: 0, col: 0 };
+        d3.caret = Pos { line: 1, col: 3 };
+        assert!(d3.pos_in_selection(Pos { line: 0, col: 2 }));
+        assert!(!d3.pos_in_selection(Pos { line: 2, col: 0 }));
+        assert_eq!(d3.selection_stats(), Some((9, 2)));
     }
 }

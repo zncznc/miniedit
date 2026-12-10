@@ -720,7 +720,7 @@ dependencies = [
 
 [[package]]
 name = "miniedit-native"
-version = "2.1.8"
+version = "2.1.9"
 dependencies = [
  "encoding_rs",
  "fancy-regex",
