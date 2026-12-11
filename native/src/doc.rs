@@ -93,6 +93,83 @@ pub fn syntax_for_ext(ext: &str) -> &'static str {
     }
 }
 
+pub fn default_ext_for_syntax(syntax_name: &str) -> &'static str {
+    match syntax_name {
+        "rust.mac" => "rs",
+        "js.mac" => "js",
+        "typescript.mac" => "ts",
+        "python.mac" => "py",
+        "c.mac" => "c",
+        "cpp.mac" => "cpp",
+        "csharp.mac" => "cs",
+        "java.mac" => "java",
+        "go.mac" => "go",
+        "html.mac" => "html",
+        "css.mac" => "css",
+        "xml.mac" => "xml",
+        "json.mac" => "json",
+        "markdown.mac" => "md",
+        "sql.mac" => "sql",
+        "php.mac" => "php",
+        "ruby.mac" => "rb",
+        "lua.mac" => "lua",
+        "bash.mac" => "sh",
+        "bat.mac" => "bat",
+        "powershell.mac" => "ps1",
+        "ini.mac" => "ini",
+        "yaml.mac" => "yaml",
+        "nsis.mac" => "nsi",
+        _ => "txt",
+    }
+}
+
+pub fn save_filters_for_syntax(syntax_name: &str) -> Vec<(&'static str, &'static [&'static str])> {
+    const TABLE: &[(&str, &[&str], &[&str])] = &[
+        ("文本文档 (*.txt)", &["txt"], &["txt.mac"]),
+        ("Markdown (*.md)", &["md", "markdown"], &["markdown.mac"]),
+        ("Python (*.py)", &["py", "pyw"], &["python.mac"]),
+        (
+            "JavaScript / TypeScript (*.js;*.ts)",
+            &["js", "mjs", "cjs", "ts", "tsx", "jsx"],
+            &["js.mac", "typescript.mac"],
+        ),
+        (
+            "C / C++ (*.c;*.cpp;*.h)",
+            &["c", "h", "cpp", "hpp", "cc", "cxx"],
+            &["c.mac", "cpp.mac"],
+        ),
+        ("Rust (*.rs)", &["rs"], &["rust.mac"]),
+        ("Go (*.go)", &["go"], &["go.mac"]),
+        ("Java (*.java)", &["java"], &["java.mac"]),
+        ("C# (*.cs)", &["cs"], &["csharp.mac"]),
+        ("HTML / CSS (*.html;*.css)", &["html", "htm", "css"], &["html.mac", "css.mac"]),
+        ("JSON (*.json)", &["json"], &["json.mac"]),
+        (
+            "YAML / XML / INI / TOML",
+            &["yaml", "yml", "xml", "ini", "cfg", "conf", "toml"],
+            &["yaml.mac", "xml.mac", "ini.mac"],
+        ),
+        (
+            "Shell / Batch / PowerShell",
+            &["sh", "bash", "bat", "cmd", "ps1"],
+            &["bash.mac", "bat.mac", "powershell.mac"],
+        ),
+        ("SQL (*.sql)", &["sql"], &["sql.mac"]),
+        ("PHP / Ruby / Lua", &["php", "rb", "lua"], &["php.mac", "ruby.mac", "lua.mac"]),
+    ];
+    let mut out = Vec::with_capacity(TABLE.len() + 1);
+    if let Some(&(label, exts, _)) = TABLE.iter().find(|(_, _, syns)| syns.contains(&syntax_name)) {
+        out.push((label, exts));
+    }
+    for &(label, exts, syns) in TABLE {
+        if !syns.contains(&syntax_name) {
+            out.push((label, exts));
+        }
+    }
+    out.push(("所有文件 (*.*)", &["*"]));
+    out
+}
+
 impl Document {
     pub fn new_empty(title: &str) -> Self {
         Self {
@@ -1539,5 +1616,10 @@ mod tests {
         assert!(d3.pos_in_selection(Pos { line: 0, col: 2 }));
         assert!(!d3.pos_in_selection(Pos { line: 2, col: 0 }));
         assert_eq!(d3.selection_stats(), Some((9, 2)));
+        assert_eq!(default_ext_for_syntax("txt.mac"), "txt");
+        assert_eq!(default_ext_for_syntax("python.mac"), "py");
+        let py_filters = save_filters_for_syntax("python.mac");
+        assert_eq!(py_filters.first().map(|f| f.0), Some("Python (*.py)"));
+        assert_eq!(py_filters.last().map(|f| f.0), Some("所有文件 (*.*)"));
     }
 }

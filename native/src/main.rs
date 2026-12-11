@@ -671,7 +671,7 @@ impl EditorApp {
     }
 
     fn save_tab(&mut self, idx: usize, save_as: bool) -> bool {
-        let (path_opt, content, encoding, eol, title) = {
+        let (path_opt, content, encoding, eol, title, syntax_name) = {
             let d = &self.tabs[idx];
             (
                 d.path.clone(),
@@ -679,10 +679,26 @@ impl EditorApp {
                 d.encoding.clone(),
                 d.eol.clone(),
                 d.title.clone(),
+                d.syntax_name.clone(),
             )
         };
         let target = if save_as || path_opt.is_none() {
-            let mut dlg = rfd::FileDialog::new().set_title("保存文件").set_file_name(&title);
+            let default_name = if let Some(ref p) = path_opt {
+                Path::new(p)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| title.clone())
+            } else if Path::new(&title).extension().is_some() {
+                title.clone()
+            } else {
+                format!("{}.{}", title, doc::default_ext_for_syntax(&syntax_name))
+            };
+            let mut dlg = rfd::FileDialog::new()
+                .set_title(if save_as { "另存为" } else { "保存文件" })
+                .set_file_name(&default_name);
+            for (label, exts) in doc::save_filters_for_syntax(&syntax_name) {
+                dlg = dlg.add_filter(label, exts);
+            }
             if !self.app_state.last_dir.is_empty() {
                 dlg = dlg.set_directory(&self.app_state.last_dir);
             }
@@ -691,7 +707,7 @@ impl EditorApp {
             };
             picked.to_string_lossy().into_owned()
         } else {
-            path_opt.unwrap()
+            path_opt.clone().unwrap()
         };
 
         let norm = text::normalize_eol(&content, &eol);
@@ -712,10 +728,21 @@ impl EditorApp {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| target.clone());
         self.app_state.add_recent(&target);
+        let ext_syn = Path::new(&target)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(doc::syntax_for_ext);
         let d = &mut self.tabs[idx];
         d.path = Some(target);
         d.title = name;
         d.dirty = false;
+        if save_as || path_opt.is_none() {
+            if let Some(syn) = ext_syn {
+                if syn != d.syntax_name {
+                    d.apply_syntax(syn, &self.bundle);
+                }
+            }
+        }
         self.update_title();
         self.redraw();
         true
@@ -2710,7 +2737,7 @@ impl EditorApp {
                 rfd::MessageDialog::new()
                     .set_title("关于 MiniEdit")
                     .set_description(
-                        "MiniEdit 2.1.9（原生 Win32 + DirectWrite 版）\n\n\
+                        "MiniEdit 2.1.10（原生 Win32 + DirectWrite 版）\n\n\
                          轻量级独立桌面代码编辑器，直接解释 syntax/*.mac 与 theme/*.ini 规则文件。",
                     )
                     .show();
