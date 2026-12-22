@@ -86,6 +86,13 @@ pub const ID_EDIT_NEWLINE_BEFORE: usize = 2041;
 pub const ID_EDIT_MONITOR_CLIP: usize = 2042;
 pub const ID_EDIT_DELETE_SEL: usize = 2043;
 pub const ID_EDIT_OVERWRITE: usize = 2044;
+pub const ID_EDIT_DEL_WORD: usize = 2045;
+pub const ID_EDIT_DEL_WORD_LEFT: usize = 2046;
+pub const ID_EDIT_DEL_WORD_RIGHT: usize = 2047;
+pub const ID_EDIT_COPY_BOOKMARKS: usize = 2048;
+pub const ID_EDIT_CUT_BOOKMARKS: usize = 2049;
+pub const ID_EDIT_PASTE_INDENTED: usize = 2050;
+pub const ID_EDIT_DUP_SEL: usize = 2051;
 pub const ID_MARKER_COLOR_BASE: usize = 2500; // 2500..2508
 pub const ID_MARKER_COLOR_CLEAR: usize = 2509;
 
@@ -100,6 +107,7 @@ pub const ID_SEL_ADD_CARET_UP: usize = 3008;
 pub const ID_SEL_ADD_CARET_DOWN: usize = 3009;
 pub const ID_SEL_ADD_ALL: usize = 3010;
 pub const ID_SEL_AUTOCOMPLETE: usize = 3011;
+pub const ID_SEL_LINE: usize = 3012;
 
 pub const ID_VIEW_ZOOM_IN: usize = 4001;
 pub const ID_VIEW_ZOOM_OUT: usize = 4002;
@@ -152,6 +160,11 @@ pub const ID_MARKER_TOGGLE: usize = 5005;
 pub const ID_MARKER_NEXT: usize = 5006;
 pub const ID_MARKER_PREV: usize = 5007;
 pub const ID_MARKER_CLEAR: usize = 5008;
+pub const ID_FIND_NEXT_WORD: usize = 5013;
+pub const ID_FIND_PREV_WORD: usize = 5014;
+pub const ID_NAV_BACK: usize = 5015;
+pub const ID_NAV_FORWARD: usize = 5016;
+pub const ID_NAV_LAST_EDIT: usize = 5017;
 
 pub const ID_ENC_UTF8: usize = 6001;
 pub const ID_ENC_UTF8_BOM: usize = 6002;
@@ -173,6 +186,9 @@ pub const ID_TOOL_ENCRYPT: usize = 6019;
 pub const ID_TOOL_DECRYPT: usize = 6020;
 pub const ID_TOOL_DIFF_IGNORE_WS: usize = 6021;
 pub const ID_TOOLS_SETTINGS: usize = 6022;
+pub const ID_TOOL_SORT_ADV: usize = 6023;
+pub const ID_TOOL_COLOR_PICKER: usize = 6024;
+pub const ID_DOC_BATCH_CONVERT: usize = 6025;
 
 pub const ID_JSON_FORMAT: usize = 6030;
 pub const ID_JSON_MINIFY: usize = 6031;
@@ -366,6 +382,9 @@ pub fn attach_menu(hwnd: HWND, themes: &[String], syntaxes: &[String], recent_fi
         add_item(m_del, ID_EDIT_DEL_DUP_KEEP, "删除重复行（保序）");
         add_item(m_del, ID_EDIT_DEL_LEAD_WS, "删除行首空白");
         add_item(m_del, ID_EDIT_DEL_TAIL_WS, "删除行尾空白");
+        add_item(m_del, ID_EDIT_DEL_WORD, "删除当前单词");
+        add_item(m_del, ID_EDIT_DEL_WORD_LEFT, "向左删除单词\tCtrl+Backspace");
+        add_item(m_del, ID_EDIT_DEL_WORD_RIGHT, "向右删除单词\tCtrl+Delete");
         add_item(m_del, ID_EDIT_DEL_TO_HEAD, "删除至行首");
         add_item(m_del, ID_EDIT_DEL_TO_END, "删除至行尾");
         add_sub(m_edit, m_del, "删除空白(&D)");
@@ -390,6 +409,10 @@ pub fn attach_menu(hwnd: HWND, themes: &[String], syntaxes: &[String], recent_fi
 
         add_sep(m_edit);
         add_item(m_edit, ID_EDIT_PASTE_TAIL, "粘贴到行尾");
+        add_item(m_edit, ID_EDIT_PASTE_INDENTED, "缩进粘贴（保持缩进）");
+        add_item(m_edit, ID_EDIT_COPY_BOOKMARKS, "复制书签标记行");
+        add_item(m_edit, ID_EDIT_CUT_BOOKMARKS, "剪切书签标记行");
+        add_item(m_edit, ID_EDIT_DUP_SEL, "重复选区/当前行");
         add_item(m_edit, ID_EDIT_NEWLINE_AFTER, "下方插入空行\tCtrl+Enter");
         add_item(m_edit, ID_EDIT_NEWLINE_BEFORE, "上方插入空行\tCtrl+Shift+Enter");
         add_item(m_edit, ID_EDIT_INSERT_DATE, "插入当前日期");
@@ -411,6 +434,7 @@ pub fn attach_menu(hwnd: HWND, themes: &[String], syntaxes: &[String], recent_fi
         let m_sel = CreatePopupMenu().unwrap();
         add_item(m_sel, ID_SEL_ALL, "全选(&A)\tCtrl+A");
         add_item(m_sel, ID_SEL_WORD, "选择当前单词\tAlt+W");
+        add_item(m_sel, ID_SEL_LINE, "选择整行");
         add_item(m_sel, ID_SEL_QUICK_NEXT, "选择下一处相同词\tCtrl+D");
         add_item(m_sel, ID_SEL_ADD_ALL, "全选所有匹配加多光标\tCtrl+Shift+D");
         add_sep(m_sel);
@@ -502,11 +526,16 @@ pub fn attach_menu(hwnd: HWND, themes: &[String], syntaxes: &[String], recent_fi
         add_item(m_find, ID_FIND_REPLACE, "替换(&R)...\tCtrl+H");
         add_item(m_find, ID_FIND_NEXT, "查找下一个(&N)\tF3");
         add_item(m_find, ID_FIND_PREV, "查找上一个(&P)\tShift+F3");
+        add_item(m_find, ID_FIND_NEXT_WORD, "查找下一个单词\tCtrl+F3");
+        add_item(m_find, ID_FIND_PREV_WORD, "查找上一个单词\tCtrl+Shift+F3");
         add_item(m_find, ID_FIND_ALL, "查找全部（当前文件）");
-        add_item(m_find, ID_FIND_IN_FILES, "在文件夹中查找...\tCtrl+Shift+F");
+        add_item(m_find, ID_FIND_IN_FILES, "在文件中查找和替换...\tCtrl+Shift+F");
         add_sep(m_find);
         add_item(m_find, ID_FIND_GOTO_ANYTHING, "快速跳转 (Goto Anything)\tCtrl+P");
-        add_item(m_find, ID_FIND_GOTO_LINE, "转到行(&G)...\tCtrl+G");
+        add_item(m_find, ID_FIND_GOTO_LINE, "转到行 / 字节偏移(&G)...\tCtrl+G");
+        add_item(m_find, ID_NAV_BACK, "上一个光标位置\tAlt+Left");
+        add_item(m_find, ID_NAV_FORWARD, "下一个光标位置\tAlt+Right");
+        add_item(m_find, ID_NAV_LAST_EDIT, "上一个编辑位置");
         add_sep(m_find);
         add_item(m_find, ID_MARKER_TOGGLE, "切换书签\tCtrl+F2");
         add_item(m_find, ID_MARKER_NEXT, "下一个书签\tF2");
@@ -529,12 +558,15 @@ pub fn attach_menu(hwnd: HWND, themes: &[String], syntaxes: &[String], recent_fi
         add_sub(m_doc, m_eol, "转换换行符(&L)");
         add_sep(m_doc);
         add_item(m_doc, ID_DOC_AUTOPAIR, "自动配对括号/引号");
+        add_item(m_doc, ID_DOC_BATCH_CONVERT, "批量转码・换行符...");
         add_item(m_doc, ID_DOC_WEB_PREVIEW, "外部浏览器预览 (Markdown/HTML)");
         add_sub(bar, m_doc, "文档(&D)");
         add_item(m_tool, ID_TOOL_SORT_ASC, "排序（升序）\tF9");
         add_item(m_tool, ID_TOOL_SORT_DESC, "排序（降序）\tShift+F9");
         add_item(m_tool, ID_TOOL_SORT_DEDUP, "排序并去重");
-        add_item(m_tool, ID_TOOL_SEQ_NUM, "生成行序号");
+        add_item(m_tool, ID_TOOL_SORT_ADV, "高级排序...");
+        add_item(m_tool, ID_TOOL_SEQ_NUM, "插入序列...");
+        add_item(m_tool, ID_TOOL_COLOR_PICKER, "取色器...");
         add_item(m_tool, ID_TOOL_SUM_SEL, "选区数字求和");
         add_sep(m_tool);
         add_item(m_tool, ID_TOOL_B64_ENC, "Base64 编码");

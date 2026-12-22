@@ -896,6 +896,217 @@ pre{{margin:0;white-space:pre-wrap;word-break:break-all;}}.ln{{color:#888;user-s
     )
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SortMethod {
+    Alpha,
+    Numeric,
+    Length,
+}
+
+#[derive(Clone, Debug)]
+pub struct SortOptions {
+    pub desc: bool,
+    pub case_sensitive: bool,
+    pub dedup: bool,
+    pub remove_blank: bool,
+    pub method: SortMethod,
+    pub to_new_doc: bool,
+    pub selection_only: bool,
+}
+
+impl Default for SortOptions {
+    fn default() -> Self {
+        Self {
+            desc: false,
+            case_sensitive: false,
+            dedup: false,
+            remove_blank: false,
+            method: SortMethod::Alpha,
+            to_new_doc: false,
+            selection_only: false,
+        }
+    }
+}
+
+fn extract_leading_number(s: &str) -> Option<f64> {
+    let t = s.trim_start();
+    let end = t
+        .char_indices()
+        .take_while(|(i, c)| c.is_ascii_digit() || (*c == '-' && *i == 0) || *c == '.')
+        .last()
+        .map(|(i, c)| i + c.len_utf8())?;
+    t[..end].parse::<f64>().ok()
+}
+
+pub fn advanced_sort_lines(lines: &[String], opts: &SortOptions) -> Vec<String> {
+    let mut items: Vec<String> = if opts.remove_blank {
+        lines.iter().filter(|l| !l.trim().is_empty()).cloned().collect()
+    } else {
+        lines.to_vec()
+    };
+    items.sort_by(|a, b| {
+        let ord = match opts.method {
+            SortMethod::Alpha => {
+                if opts.case_sensitive {
+                    a.cmp(b)
+                } else {
+                    a.to_lowercase().cmp(&b.to_lowercase())
+                }
+            }
+            SortMethod::Numeric => {
+                match (extract_leading_number(a), extract_leading_number(b)) {
+                    (Some(na), Some(nb)) => na.partial_cmp(&nb).unwrap_or(std::cmp::Ordering::Equal),
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => a.to_lowercase().cmp(&b.to_lowercase()),
+                }
+            }
+            SortMethod::Length => a.chars().count().cmp(&b.chars().count()).then_with(|| a.cmp(b)),
+        };
+        if opts.desc { ord.reverse() } else { ord }
+    });
+    if opts.dedup {
+        let mut seen = std::collections::HashSet::new();
+        items.retain(|l| {
+            let key = if opts.case_sensitive { l.clone() } else { l.to_lowercase() };
+            seen.insert(key)
+        });
+    }
+    items
+}
+
+#[derive(Clone, Debug)]
+pub struct SeqOptions {
+    pub start: i64,
+    pub step: i64,
+    pub count: usize,
+    pub pad_width: usize,
+    pub hex: bool,
+    pub column_insert: bool,
+    pub prefix: String,
+    pub suffix: String,
+}
+
+impl Default for SeqOptions {
+    fn default() -> Self {
+        Self {
+            start: 1,
+            step: 1,
+            count: 10,
+            pad_width: 0,
+            hex: false,
+            column_insert: false,
+            prefix: String::new(),
+            suffix: String::new(),
+        }
+    }
+}
+
+pub fn generate_sequence(opts: &SeqOptions) -> Vec<String> {
+    let n = opts.count.clamp(1, 10000);
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let v = opts.start + opts.step * i as i64;
+        let num_str = if opts.hex {
+            if opts.pad_width > 0 {
+                format!("{:0width$X}", v, width = opts.pad_width)
+            } else {
+                format!("{:X}", v)
+            }
+        } else if opts.pad_width > 0 {
+            format!("{:0width$}", v, width = opts.pad_width)
+        } else {
+            v.to_string()
+        };
+        out.push(format!("{}{}{}", opts.prefix, num_str, opts.suffix));
+    }
+    out
+}
+
+#[derive(Clone, Debug)]
+pub struct BatchConvertOptions {
+    pub dir: std::path::PathBuf,
+    pub filter: String,
+    pub include_subdirs: bool,
+    pub encoding: String,
+    pub eol: String,
+}
+
+pub fn batch_convert_files(opts: &BatchConvertOptions) -> Result<(usize, usize), String> {
+    if !opts.dir.is_dir() {
+        return Err("请选择有效的文件夹路径".to_string());
+    }
+    let fopts = crate::search::FilesSearchOptions {
+        dir: opts.dir.clone(),
+        file_filter: opts.filter.clone(),
+        include_subdirs: opts.include_subdirs,
+        ..Default::default()
+    };
+    let mut stack = vec![fopts.dir.clone()];
+    let mut scanned = 0usize;
+    let mut converted = 0usize;
+    let filters: Vec<String> = opts
+        .filter
+        .split(|c| c == ';' || c == ',' || c == ' ')
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.trim().to_lowercase())
+        .collect();
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if p.is_dir() {
+                if opts.include_subdirs {
+                    let n = ent.file_name().to_string_lossy().to_lowercase();
+                    if !matches!(n.as_str(), ".git" | "target" | "node_modules" | "dist") {
+                        stack.push(p);
+                    }
+                }
+                continue;
+            }
+            if !p.is_file() {
+                continue;
+            }
+            let name = ent.file_name().to_string_lossy().to_lowercase();
+            let ok = filters.is_empty()
+                || filters.iter().any(|f| {
+                    if f == "*" || f == "*.*" {
+                        true
+                    } else if let Some(ext) = f.strip_prefix("*.") {
+                        name.ends_with(&format!(".{}", ext))
+                    } else {
+                        name.contains(f)
+                    }
+                });
+            if !ok {
+                continue;
+            }
+            scanned += 1;
+            let Ok(bytes) = std::fs::read(&p) else {
+                continue;
+            };
+            let det = crate::text::detect(&bytes);
+            if det.binary {
+                continue;
+            }
+            let mut body = crate::text::decode_as(&bytes, det.encoding);
+            let normalized = body.replace("\r\n", "\n").replace('\r', "\n");
+            body = match opts.eol.as_str() {
+                "CRLF" => normalized.replace('\n', "\r\n"),
+                "LF" => normalized,
+                _ => body,
+            };
+            let out_bytes = crate::text::encode(&body, &opts.encoding);
+            if out_bytes != bytes && std::fs::write(&p, out_bytes).is_ok() {
+                converted += 1;
+            }
+        }
+    }
+    Ok((scanned, converted))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -973,5 +1184,14 @@ mod tests {
         assert!(toc.contains("- [One](#one)") && toc.contains("  - [Two](#two)"));
         let html = markdown_to_html("Doc", &["# Hi".to_string(), "**bold** `x`".to_string()], false, false);
         assert!(html.contains("<h1>Hi</h1>") && html.contains("<strong>bold</strong>") && html.contains("<code>x</code>"));
+
+        // 高级排序 / 序列生成
+        let nums = vec!["10 a".into(), "2 b".into(), "".into(), "2 b".into(), "1 c".into()];
+        let sorted = advanced_sort_lines(&nums, &SortOptions { method: SortMethod::Numeric, dedup: true, remove_blank: true, ..Default::default() });
+        assert_eq!(sorted, vec!["1 c", "2 b", "10 a"]);
+        let by_len = advanced_sort_lines(&["aaa".into(), "b".into(), "cc".into()], &SortOptions { method: SortMethod::Length, desc: true, ..Default::default() });
+        assert_eq!(by_len, vec!["aaa", "cc", "b"]);
+        let seq = generate_sequence(&SeqOptions { start: 10, step: 2, count: 3, pad_width: 3, hex: true, prefix: "0x".into(), ..Default::default() });
+        assert_eq!(seq, vec!["0x00A", "0x00C", "0x00E"]);
     }
 }

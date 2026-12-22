@@ -342,6 +342,144 @@ impl Document {
         self.user_markers.clear();
     }
 
+    pub fn select_current_line(&mut self) {
+        let l = self.caret.line.min(self.lines.len().saturating_sub(1));
+        self.anchor = Pos { line: l, col: 0 };
+        self.caret = Pos { line: l, col: self.lines[l].chars().count() };
+    }
+
+    pub fn delete_word_at_caret(&mut self, now: u64) {
+        if let Some((s, e, _)) = self.word_at(self.caret) {
+            self.anchor = s;
+            self.caret = e;
+            self.insert_str("", now, true);
+        }
+    }
+
+    pub fn delete_word_left(&mut self, now: u64) {
+        let l = self.caret.line;
+        let chars: Vec<char> = self.lines[l].chars().collect();
+        let mut s = self.caret.col.min(chars.len());
+        while s > 0 && chars[s - 1].is_whitespace() {
+            s -= 1;
+        }
+        while s > 0 && (chars[s - 1].is_alphanumeric() || chars[s - 1] == '_') {
+            s -= 1;
+        }
+        if s == self.caret.col && s > 0 {
+            s -= 1;
+        }
+        self.anchor = Pos { line: l, col: s };
+        self.insert_str("", now, true);
+    }
+
+    pub fn delete_word_right(&mut self, now: u64) {
+        let l = self.caret.line;
+        let chars: Vec<char> = self.lines[l].chars().collect();
+        let mut e = self.caret.col.min(chars.len());
+        while e < chars.len() && chars[e].is_whitespace() {
+            e += 1;
+        }
+        while e < chars.len() && (chars[e].is_alphanumeric() || chars[e] == '_') {
+            e += 1;
+        }
+        if e == self.caret.col && e < chars.len() {
+            e += 1;
+        }
+        self.anchor = self.caret;
+        self.caret = Pos { line: l, col: e };
+        self.insert_str("", now, true);
+    }
+
+    pub fn duplicate_selection_or_line(&mut self, now: u64) {
+        if self.has_selection() {
+            let sel = self.selected_text();
+            let (_, e) = self.selection_range();
+            self.anchor = e;
+            self.caret = e;
+            self.insert_str(&sel, now, true);
+        } else {
+            self.duplicate_line(now);
+        }
+    }
+
+    pub fn copy_or_cut_bookmarked_lines(&mut self, cut: bool, now: u64) -> String {
+        let mut idxs: Vec<usize> = self.bookmarks.iter().copied().filter(|&i| i < self.lines.len()).collect();
+        idxs.sort_unstable();
+        if idxs.is_empty() {
+            return String::new();
+        }
+        let collected: Vec<String> = idxs.iter().map(|&i| self.lines[i].clone()).collect();
+        if cut {
+            let keep: Vec<String> = self
+                .lines
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !self.bookmarks.contains(i))
+                .map(|(_, l)| l.clone())
+                .collect();
+            let next_text = if keep.is_empty() { String::new() } else { keep.join("\n") };
+            self.bookmarks.clear();
+            self.select_all();
+            self.insert_str(&next_text, now, true);
+        }
+        collected.join("\n")
+    }
+
+    pub fn paste_indented(&mut self, text: &str, now: u64) {
+        let l = self.caret.line.min(self.lines.len().saturating_sub(1));
+        let indent: String = self.lines[l].chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+        let norm = text.replace("\r\n", "\n").replace('\r', "\n");
+        let parts: Vec<&str> = norm.split('\n').collect();
+        let mut out = String::new();
+        for (i, p) in parts.iter().enumerate() {
+            if i == 0 {
+                out.push_str(p);
+            } else {
+                out.push('\n');
+                if !p.is_empty() {
+                    out.push_str(&indent);
+                }
+                out.push_str(p);
+            }
+        }
+        self.insert_str(&out, now, true);
+    }
+
+    pub fn pos_to_offset(&self, pos: Pos) -> usize {
+        let eol_len = if self.eol == "CRLF" { 2 } else { 1 };
+        let mut acc = 0usize;
+        let line_lim = pos.line.min(self.lines.len().saturating_sub(1));
+        for i in 0..line_lim {
+            acc += self.lines[i].len() + eol_len;
+        }
+        let col_bytes: usize = self.lines[line_lim].chars().take(pos.col).map(|c| c.len_utf8()).sum();
+        acc + col_bytes
+    }
+
+    pub fn offset_to_pos(&self, byte_offset: usize) -> Pos {
+        let eol_len = if self.eol == "CRLF" { 2 } else { 1 };
+        let mut acc = 0usize;
+        for (i, line) in self.lines.iter().enumerate() {
+            if byte_offset <= acc + line.len() {
+                let rel = byte_offset - acc;
+                let mut b = 0usize;
+                let mut c = 0usize;
+                for ch in line.chars() {
+                    if b + ch.len_utf8() > rel {
+                        break;
+                    }
+                    b += ch.len_utf8();
+                    c += 1;
+                }
+                return Pos { line: i, col: c };
+            }
+            acc += line.len() + eol_len;
+        }
+        let last = self.lines.len().saturating_sub(1);
+        Pos { line: last, col: self.lines[last].chars().count() }
+    }
+
     pub fn insert_char_with_autopair(&mut self, ch: &str, auto_pair: bool, now_ms: u64) {
         if self.read_only || !auto_pair || self.has_selection() || ch.chars().count() != 1 {
             self.insert_str(ch, now_ms, false);
@@ -1841,5 +1979,41 @@ mod tests {
         let urls = Document::find_url_spans("see https://example.com/a and mailto:hi@b.com!");
         assert_eq!(urls.len(), 2);
         assert_eq!(urls[0].2, "https://example.com/a");
+    }
+
+    #[test]
+    fn v230_edit_and_offset_ops() {
+        let mut d = Document::new_empty("v230.txt");
+        d.insert_str("  hello world\nsecond line", 1, true);
+        d.caret = Pos { line: 0, col: 4 };
+        d.anchor = d.caret;
+        d.select_current_line();
+        assert_eq!(d.selected_text(), "  hello world");
+
+        d.caret = Pos { line: 0, col: 8 };
+        d.anchor = d.caret;
+        d.delete_word_right(2);
+        assert_eq!(d.lines[0], "  hello ");
+
+        d.delete_word_left(3);
+        assert_eq!(d.lines[0], "  ");
+
+        d.caret = Pos { line: 0, col: 2 };
+        d.anchor = d.caret;
+        d.paste_indented("a\nb", 4);
+        assert_eq!(d.lines[0], "  a");
+        assert_eq!(d.lines[1], "  b");
+
+        let mut d2 = Document::new_empty("bm.txt");
+        d2.insert_str("one\ntwo\nthree", 10, true);
+        d2.bookmarks.insert(0);
+        d2.bookmarks.insert(2);
+        assert_eq!(d2.copy_or_cut_bookmarked_lines(false, 11), "one\nthree");
+        assert_eq!(d2.copy_or_cut_bookmarked_lines(true, 12), "one\nthree");
+        assert_eq!(d2.lines, vec!["two"]);
+
+        let off = d2.pos_to_offset(Pos { line: 0, col: 2 });
+        assert_eq!(off, 2);
+        assert_eq!(d2.offset_to_pos(2), Pos { line: 0, col: 2 });
     }
 }

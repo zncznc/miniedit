@@ -2,6 +2,7 @@
 
 mod bundle;
 mod clipboard;
+mod dialogs;
 mod diff;
 mod doc;
 mod dock;
@@ -12,6 +13,7 @@ mod icons;
 mod mac;
 mod macro_rec;
 mod menu;
+mod search;
 mod session;
 mod snippets;
 mod state;
@@ -319,6 +321,12 @@ struct EditorApp {
     hsb_drag_offset: f32,
     max_line_px: f32,
     col_drag_anchor: Option<Pos>,
+    find_dlg: Option<Box<dialogs::FindDialogState>>,
+    search_opts: search::SearchOptions,
+    search_highlights: Vec<(usize, usize, usize)>,
+    cursor_history: Vec<(usize, Pos)>,
+    cursor_hist_idx: usize,
+    last_edit_pos: Option<(usize, Pos)>,
 }
 
 impl EditorApp {
@@ -611,13 +619,19 @@ impl EditorApp {
             hsb_drag_offset: 0.0,
             max_line_px: 0.0,
             col_drag_anchor: None,
+            find_dlg: None,
+            search_opts: search::SearchOptions::default(),
+            search_highlights: Vec::new(),
+            cursor_history: Vec::new(),
+            cursor_hist_idx: 0,
+            last_edit_pos: None,
         };
 
         app.init_find_bar();
         app.open_initial_tabs();
         app.refresh_menu();
         app.update_title();
-        app.log_output("MiniEdit 2.2.2 就绪。");
+        app.log_output("MiniEdit 2.3.0 就绪。");
         Ok(app)
     }
 
@@ -774,25 +788,219 @@ impl EditorApp {
         }
     }
 
-    fn show_find_bar(&mut self, replace: bool) {
-        self.find.visible = true;
-        self.find.goto_mode = false;
-        self.find.find_in_files_mode = false;
-        self.find.goto_anything_mode = false;
-        self.find.git_commit_mode = false;
-        self.find.replace_mode = replace;
+    fn ensure_find_dlg(&mut self, replace_mode: bool) {
+        if self.find_dlg.is_none() {
+            self.find_dlg = dialogs::create_find_dialog(self.hwnd, self.dpi);
+        }
         let sel = self.doc().selected_text();
-        if !sel.is_empty() && !sel.contains('\n') {
-            let w = to_wide(&sel);
-            unsafe {
-                let _ = SetWindowTextW(self.find.find_edit, PCWSTR(w.as_ptr()));
+        let prefill = if !sel.is_empty() && !sel.contains('\n') {
+            Some(sel)
+        } else {
+            None
+        };
+        if let Some(ref mut dlg) = self.find_dlg {
+            dlg.set_expanded(replace_mode);
+            dlg.focus_query(prefill.as_deref());
+            self.search_opts = dlg.read_options();
+        }
+        self.recompute_search_highlights();
+        self.redraw();
+    }
+
+    fn recompute_search_highlights(&mut self) {
+        let dlg_open = self
+            .find_dlg
+            .as_ref()
+            .map_or(false, |d| unsafe {
+                windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(d.hwnd).as_bool()
+            });
+        if dlg_open && self.search_opts.highlight_all && !self.search_opts.query.is_empty() {
+            self.search_highlights = search::find_all_in_lines(&self.doc().lines, &self.search_opts)
+                .unwrap_or_default();
+        } else {
+            self.search_highlights.clear();
+        }
+    }
+
+    fn record_cursor_history(&mut self) {
+        let cur = (self.active, self.doc().caret);
+        if self.cursor_history.last() == Some(&cur) {
+            return;
+        }
+        if self.cursor_hist_idx + 1 < self.cursor_history.len() {
+            self.cursor_history.truncate(self.cursor_hist_idx + 1);
+        }
+        self.cursor_history.push(cur);
+        if self.cursor_history.len() > 64 {
+            self.cursor_history.remove(0);
+        }
+        self.cursor_hist_idx = self.cursor_history.len().saturating_sub(1);
+    }
+
+    fn run_find_dlg_step(&mut self, backward: bool) {
+        let Some(ref mut dlg) = self.find_dlg else { return; };
+        let opts = dlg.read_options();
+        if opts.query.is_empty() {
+            return;
+        }
+        dlg.push_history(&opts.query, &opts.replace);
+        self.search_opts = opts.clone();
+        let (sel_s, sel_e) = self.doc().selection_range();
+        let (fl, fc) = if backward {
+            (sel_s.line, sel_s.col)
+        } else if self.doc().has_selection() {
+            (sel_e.line, sel_e.col)
+        } else {
+            (self.doc().caret.line, self.doc().caret.col)
+        };
+        let mut found = search::find_next_pos(&self.doc().lines, fl, fc, backward, &opts).ok().flatten();
+        if found.is_none() && opts.continue_next_file && self.tabs.len() > 1 {
+            let start_tab = self.active;
+            for step in 1..self.tabs.len() {
+                let ti = if backward {
+                    (start_tab + self.tabs.len() - step) % self.tabs.len()
+                } else {
+                    (start_tab + step) % self.tabs.len()
+                };
+                if let Ok(Some(h)) = search::find_next_pos(&self.tabs[ti].lines, 0, 0, backward, &opts) {
+                    self.active = ti;
+                    found = Some(h);
+                    break;
+                }
             }
         }
-        self.layout_find_bar();
-        unsafe {
-            let _ = SetFocus(self.find.find_edit);
+        if let Some((line, sc, ec)) = found {
+            self.record_cursor_history();
+            let d = self.doc_mut();
+            d.anchor = Pos { line, col: sc };
+            d.caret = Pos { line, col: ec };
+            self.ensure_caret_visible();
+            self.update_title();
+            self.recompute_search_highlights();
+            if opts.close_on_find {
+                if let Some(ref dlg) = self.find_dlg {
+                    dlg.hide();
+                }
+            }
+            self.redraw();
+        } else {
+            self.log_output(&format!("未找到 “{}”。", opts.query));
+            self.redraw();
         }
+    }
+
+    fn run_find_dlg_all(&mut self) {
+        let Some(ref mut dlg) = self.find_dlg else { return; };
+        let opts = dlg.read_options();
+        if opts.query.is_empty() {
+            return;
+        }
+        dlg.push_history(&opts.query, &opts.replace);
+        self.search_opts = opts.clone();
+        match search::find_all_in_lines(&self.doc().lines, &opts) {
+            Ok(hits) => {
+                let title = self.doc().title.clone();
+                let path = self.doc().path.clone();
+                self.search_hits = hits
+                    .into_iter()
+                    .map(|(l, _, _)| dock::SearchHit {
+                        file_name: title.clone(),
+                        path: path.clone(),
+                        line: l,
+                        preview: self.doc().lines.get(l).map(|s| s.trim().chars().take(120).collect()).unwrap_or_default(),
+                    })
+                    .collect();
+                self.panel_visible = true;
+                self.bottom_tab = dock::BottomTab::Search;
+                self.panel_scroll = 0.0;
+                self.log_output(&format!("查找全部 “{}”：共 {} 处匹配。", opts.query, self.search_hits.len()));
+                self.recompute_search_highlights();
+                self.redraw();
+            }
+            Err(e) => {
+                self.log_output(&e);
+            }
+        }
+    }
+
+    fn run_replace_one(&mut self) {
+        let Some(ref mut dlg) = self.find_dlg else { return; };
+        let opts = dlg.read_options();
+        if opts.query.is_empty() {
+            return;
+        }
+        dlg.push_history(&opts.query, &opts.replace);
+        self.search_opts = opts.clone();
+        let now = now_ms();
+        let sel = self.doc().selected_text();
+        if !sel.is_empty() {
+            if let Ok((rep, cnt)) = search::replace_all_in_text(&sel, &opts) {
+                if cnt > 0 {
+                    self.last_edit_pos = Some((self.active, self.doc().caret));
+                    self.doc_mut().insert_str(&rep, now, true);
+                    self.update_title();
+                }
+            }
+        }
+        self.run_find_dlg_step(false);
+    }
+
+    fn run_replace_all(&mut self) {
+        let Some(ref mut dlg) = self.find_dlg else { return; };
+        let opts = dlg.read_options();
+        let scope = dlg.read_scope();
+        if opts.query.is_empty() {
+            return;
+        }
+        dlg.push_history(&opts.query, &opts.replace);
+        self.search_opts = opts.clone();
+        let now = now_ms();
+        match scope {
+            dialogs::ReplaceScope::Selection => {
+                let sel = self.doc().selected_text();
+                if let Ok((rep, cnt)) = search::replace_all_in_text(&sel, &opts) {
+                    if cnt > 0 {
+                        self.doc_mut().insert_str(&rep, now, true);
+                        self.update_title();
+                        self.log_output(&format!("选区内已替换 {} 处。", cnt));
+                    }
+                }
+            }
+            dialogs::ReplaceScope::CurrentFile => {
+                let full = self.doc().full_text();
+                if let Ok((rep, cnt)) = search::replace_all_in_text(&full, &opts) {
+                    if cnt > 0 {
+                        self.doc_mut().select_all();
+                        self.doc_mut().insert_str(&rep, now, true);
+                        self.update_title();
+                    }
+                    self.log_output(&format!("当前文件已替换 {} 处。", cnt));
+                }
+            }
+            dialogs::ReplaceScope::AllOpenFiles => {
+                let mut total = 0usize;
+                let mut files = 0usize;
+                for t in &mut self.tabs {
+                    let full = t.full_text();
+                    if let Ok((rep, cnt)) = search::replace_all_in_text(&full, &opts) {
+                        if cnt > 0 {
+                            t.select_all();
+                            t.insert_str(&rep, now, true);
+                            total += cnt;
+                            files += 1;
+                        }
+                    }
+                }
+                self.update_title();
+                self.log_output(&format!("已在 {} 个打开的文件中替换 {} 处。", files, total));
+            }
+        }
+        self.recompute_search_highlights();
         self.redraw();
+    }
+
+    fn show_find_bar(&mut self, replace: bool) {
+        self.ensure_find_dlg(replace);
     }
 
     fn show_goto_bar(&mut self) {
@@ -2535,6 +2743,51 @@ impl EditorApp {
                                                 }
                                             }
                                         }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 查找对话框「高亮匹配(H)」实时全篇亮黄圆角框高亮
+                if !self.search_highlights.is_empty() {
+                    if let (Some(ref layout), Some(ref fb), Some(ref eb)) = (layout_opt, &b_same_fill, &b_same_border) {
+                        let line_str = &self.tabs[self.active].lines[*li];
+                        for &(hl_line, c0, c1) in &self.search_highlights {
+                            if hl_line != *li || c1 <= c0 {
+                                continue;
+                            }
+                            let is_active_sel = has_sel
+                                && sel_start.line == *li
+                                && sel_end.line == *li
+                                && sel_start.col == c0
+                                && sel_end.col == c1;
+                            if is_active_sel {
+                                continue;
+                            }
+                            let u0 = char_col_to_utf16(line_str, c0);
+                            let u1 = char_col_to_utf16(line_str, c1);
+                            if u1 > u0 {
+                                let mut metrics_buf = vec![DWRITE_HIT_TEST_METRICS::default(); 8];
+                                let mut actual = 0u32;
+                                let _ = layout.HitTestTextRange(u0, u1 - u0, 0.0, 0.0, Some(&mut metrics_buf), &mut actual);
+                                for m in metrics_buf.iter().take(actual as usize) {
+                                    let l = (dock_w + GUTTER_W + 6.0 + m.left - scroll_x).max(dock_w + GUTTER_W);
+                                    let r = (dock_w + GUTTER_W + 6.0 + m.left + m.width - scroll_x).max(dock_w + GUTTER_W);
+                                    if r > l {
+                                        let rr = D2D1_ROUNDED_RECT {
+                                            rect: D2D_RECT_F {
+                                                left: l - 1.0,
+                                                top: y + m.top + 1.0,
+                                                right: r + 1.0,
+                                                bottom: y + m.top + m.height - 1.0,
+                                            },
+                                            radiusX: 2.0,
+                                            radiusY: 2.0,
+                                        };
+                                        rt.FillRoundedRectangle(&rr, fb);
+                                        rt.DrawRoundedRectangle(&rr, eb, 1.0, None);
                                     }
                                 }
                             }
@@ -4485,25 +4738,147 @@ impl EditorApp {
                 self.refresh_git();
                 self.redraw();
             }
-            menu::ID_FIND_OPEN => self.show_find_bar(false),
-            menu::ID_FIND_REPLACE => self.show_find_bar(true),
+            menu::ID_FIND_OPEN => self.ensure_find_dlg(false),
+            menu::ID_FIND_REPLACE => self.ensure_find_dlg(true),
             menu::ID_FIND_ALL => {
-                let q = Self::widget_text(self.find.find_edit);
-                let cs = self.find_case();
-                if q.is_empty() {
-                    let sel = self.doc().selected_text();
-                    if !sel.is_empty() {
-                        self.execute_find_all_current(&sel, cs);
-                    } else {
-                        self.show_find_bar(false);
-                    }
+                if self.find_dlg.is_some() {
+                    self.run_find_dlg_all();
                 } else {
-                    self.execute_find_all_current(&q, cs);
+                    self.ensure_find_dlg(false);
+                    self.run_find_dlg_all();
                 }
             }
-            menu::ID_FIND_IN_FILES => self.show_find_in_files_bar(),
+            menu::ID_FIND_NEXT_WORD => {
+                let word = self.doc().word_at(self.doc().caret).map(|(_, _, w)| w).unwrap_or_default();
+                if !word.is_empty() {
+                    self.search_opts.query = word.clone();
+                    let (fl, fc) = (self.doc().caret.line, self.doc().caret.col + 1);
+                    if let Ok(Some((l, sc, ec))) = search::find_next_pos(&self.doc().lines, fl, fc, false, &self.search_opts) {
+                        self.record_cursor_history();
+                        let d = self.doc_mut();
+                        d.anchor = Pos { line: l, col: sc };
+                        d.caret = Pos { line: l, col: ec };
+                        self.ensure_caret_visible();
+                        self.redraw();
+                    }
+                }
+            }
+            menu::ID_FIND_PREV_WORD => {
+                let word = self.doc().word_at(self.doc().caret).map(|(_, _, w)| w).unwrap_or_default();
+                if !word.is_empty() {
+                    self.search_opts.query = word.clone();
+                    let (fl, fc) = (self.doc().caret.line, self.doc().caret.col);
+                    if let Ok(Some((l, sc, ec))) = search::find_next_pos(&self.doc().lines, fl, fc, true, &self.search_opts) {
+                        self.record_cursor_history();
+                        let d = self.doc_mut();
+                        d.anchor = Pos { line: l, col: sc };
+                        d.caret = Pos { line: l, col: ec };
+                        self.ensure_caret_visible();
+                        self.redraw();
+                    }
+                }
+            }
+            menu::ID_NAV_BACK => {
+                if self.cursor_hist_idx > 0 && !self.cursor_history.is_empty() {
+                    self.cursor_hist_idx -= 1;
+                    let (ti, pos) = self.cursor_history[self.cursor_hist_idx];
+                    if ti < self.tabs.len() {
+                        self.active = ti;
+                        self.doc_mut().move_caret(pos, false);
+                        self.ensure_caret_visible();
+                        self.update_title();
+                        self.redraw();
+                    }
+                }
+            }
+            menu::ID_NAV_FORWARD => {
+                if self.cursor_hist_idx + 1 < self.cursor_history.len() {
+                    self.cursor_hist_idx += 1;
+                    let (ti, pos) = self.cursor_history[self.cursor_hist_idx];
+                    if ti < self.tabs.len() {
+                        self.active = ti;
+                        self.doc_mut().move_caret(pos, false);
+                        self.ensure_caret_visible();
+                        self.update_title();
+                        self.redraw();
+                    }
+                }
+            }
+            menu::ID_NAV_LAST_EDIT => {
+                if let Some((ti, pos)) = self.last_edit_pos {
+                    if ti < self.tabs.len() {
+                        self.active = ti;
+                        self.doc_mut().move_caret(pos, false);
+                        self.ensure_caret_visible();
+                        self.update_title();
+                        self.redraw();
+                    }
+                }
+            }
+            menu::ID_FIND_IN_FILES => {
+                let sel = self.doc().selected_text();
+                let pre = if !sel.is_empty() && !sel.contains('\n') { sel } else { self.search_opts.query.clone() };
+                let dir = self.git_base_dir().to_string_lossy().into_owned();
+                if let Some(act) = dialogs::show_find_in_files_dialog(self.hwnd, self.dpi, &pre, &dir) {
+                    match act {
+                        dialogs::FilesDialogAction::Search(fopts, sopts) => {
+                            match search::search_in_files(&fopts, &sopts) {
+                                Ok(hits) => {
+                                    self.search_hits = hits;
+                                    self.panel_visible = true;
+                                    self.bottom_tab = dock::BottomTab::Search;
+                                    self.panel_scroll = 0.0;
+                                    self.log_output(&format!("文件中查找 “{}”：找到 {} 处结果。", sopts.query, self.search_hits.len()));
+                                    self.redraw();
+                                }
+                                Err(e) => { self.log_output(&e); }
+                            }
+                        }
+                        dialogs::FilesDialogAction::Replace(fopts, sopts) => {
+                            match search::replace_in_files(&fopts, &sopts) {
+                                Ok((mf, rc)) => {
+                                    self.log_output(&format!("文件中批量替换完成：修改 {} 个文件，共替换 {} 处。", mf, rc));
+                                    rfd::MessageDialog::new()
+                                        .set_title("批量替换完成")
+                                        .set_description(&format!("已修改 {} 个文件，共替换 {} 处。", mf, rc))
+                                        .show();
+                                }
+                                Err(e) => {
+                                    rfd::MessageDialog::new().set_title("批量替换失败").set_description(&e).show();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             menu::ID_FIND_GOTO_ANYTHING => self.show_goto_anything_bar(),
-            menu::ID_FIND_GOTO_LINE => self.show_goto_bar(),
+            menu::ID_FIND_GOTO_LINE => {
+                let cur_l = self.doc().caret.line + 1;
+                let total_l = self.doc().lines.len();
+                if let Some(target) = dialogs::show_jump_dialog(self.hwnd, self.dpi, cur_l, total_l) {
+                    self.record_cursor_history();
+                    let pos = match target {
+                        dialogs::JumpTarget::LineCol(ln, col) => {
+                            let l = ln.saturating_sub(1).min(total_l.saturating_sub(1));
+                            let c = col.saturating_sub(1).min(self.doc().lines[l].chars().count());
+                            Pos { line: l, col: c }
+                        }
+                        dialogs::JumpTarget::ByteOffset { offset, origin } => {
+                            let total_b = self.doc().full_text().len() as isize;
+                            let base = match origin {
+                                1 => self.doc().pos_to_offset(self.doc().caret) as isize,
+                                2 => total_b,
+                                _ => 0,
+                            };
+                            let dst = (base + offset).clamp(0, total_b) as usize;
+                            self.doc().offset_to_pos(dst)
+                        }
+                    };
+                    self.doc_mut().move_caret(pos, false);
+                    self.ensure_caret_visible();
+                    self.redraw();
+                }
+            }
             menu::ID_FIND_NEXT => {
                 let q = Self::widget_text(self.find.find_edit);
                 if self.find.git_commit_mode {
@@ -4549,7 +4924,131 @@ impl EditorApp {
             menu::ID_TOOL_SORT_ASC => { self.doc_mut().sort_lines(true, false, now); self.update_title(); self.redraw(); }
             menu::ID_TOOL_SORT_DESC => { self.doc_mut().sort_lines(false, false, now); self.update_title(); self.redraw(); }
             menu::ID_TOOL_SORT_DEDUP => { self.doc_mut().sort_lines(true, true, now); self.update_title(); self.redraw(); }
-            menu::ID_TOOL_SEQ_NUM => { self.doc_mut().add_line_numbers(now); self.update_title(); self.redraw(); }
+            menu::ID_TOOL_SORT_ADV => {
+                let has_sel = self.doc().has_selection();
+                if let Some(opts) = dialogs::show_sort_dialog(self.hwnd, self.dpi, has_sel) {
+                    let src = if opts.selection_only && has_sel {
+                        let (s, e) = self.doc().selection_range();
+                        self.doc().lines[s.line..=e.line].to_vec()
+                    } else {
+                        self.doc().lines.clone()
+                    };
+                    let sorted = tools::advanced_sort_lines(&src, &opts);
+                    let text = sorted.join("\n");
+                    if opts.to_new_doc {
+                        let d = Document::from_text("排序结果.txt", None, &text, "utf-8", "CRLF", &self.bundle);
+                        self.tabs.push(d);
+                        self.active = self.tabs.len() - 1;
+                    } else if opts.selection_only && has_sel {
+                        let (s, e) = self.doc().selection_range();
+                        let end_c = self.doc().lines[e.line].chars().count();
+                        let d = self.doc_mut();
+                        d.anchor = Pos { line: s.line, col: 0 };
+                        d.caret = Pos { line: e.line, col: end_c };
+                        d.insert_str(&text, now, true);
+                    } else {
+                        self.doc_mut().select_all();
+                        self.doc_mut().insert_str(&text, now, true);
+                    }
+                    self.update_title();
+                    self.redraw();
+                }
+            }
+            menu::ID_TOOL_COLOR_PICKER => {
+                if let Some(hex) = dialogs::show_color_picker_dialog(self.hwnd, self.dpi) {
+                    self.doc_mut().insert_str(&hex, now, true);
+                    self.update_title();
+                    self.redraw();
+                }
+            }
+            menu::ID_DOC_BATCH_CONVERT => {
+                let def_dir = self.git_base_dir().to_string_lossy().into_owned();
+                if let Some(opts) = dialogs::show_batch_convert_dialog(self.hwnd, self.dpi, &def_dir) {
+                    match tools::batch_convert_files(&opts) {
+                        Ok((sc, cv)) => {
+                            rfd::MessageDialog::new()
+                                .set_title("批量转码完成")
+                                .set_description(&format!("已扫描 {} 个文件，转换写入 {} 个文件。", sc, cv))
+                                .show();
+                        }
+                        Err(e) => {
+                            rfd::MessageDialog::new().set_title("批量转码失败").set_description(&e).show();
+                        }
+                    }
+                }
+            }
+            menu::ID_SEL_LINE => {
+                self.doc_mut().select_current_line();
+                self.redraw();
+            }
+            menu::ID_EDIT_DEL_WORD => {
+                self.doc_mut().delete_word_at_caret(now);
+                self.update_title();
+                self.redraw();
+            }
+            menu::ID_EDIT_DEL_WORD_LEFT => {
+                self.doc_mut().delete_word_left(now);
+                self.update_title();
+                self.redraw();
+            }
+            menu::ID_EDIT_DEL_WORD_RIGHT => {
+                self.doc_mut().delete_word_right(now);
+                self.update_title();
+                self.redraw();
+            }
+            menu::ID_EDIT_DUP_SEL => {
+                self.doc_mut().duplicate_selection_or_line(now);
+                self.update_title();
+                self.redraw();
+            }
+            menu::ID_EDIT_COPY_BOOKMARKS => {
+                let s = self.doc_mut().copy_or_cut_bookmarked_lines(false, now);
+                if !s.is_empty() {
+                    clipboard::set_text(self.hwnd, &s);
+                }
+            }
+            menu::ID_EDIT_CUT_BOOKMARKS => {
+                let s = self.doc_mut().copy_or_cut_bookmarked_lines(true, now);
+                if !s.is_empty() {
+                    clipboard::set_text(self.hwnd, &s);
+                    self.update_title();
+                    self.redraw();
+                }
+            }
+            menu::ID_EDIT_PASTE_INDENTED => {
+                if let Some(txt) = clipboard::get_text(self.hwnd) {
+                    self.doc_mut().paste_indented(&txt, now);
+                    self.update_title();
+                    self.redraw();
+                }
+            }
+            menu::ID_TOOL_SEQ_NUM => {
+                if let Some(opts) = dialogs::show_sequence_dialog(self.hwnd, self.dpi) {
+                    let seq = tools::generate_sequence(&opts);
+                    if opts.column_insert {
+                        let start_l = self.doc().caret.line;
+                        let col = self.doc().caret.col;
+                        let mut lines = self.doc().lines.clone();
+                        for (i, item) in seq.iter().enumerate() {
+                            let li = start_l + i;
+                            if li >= lines.len() {
+                                lines.push(item.clone());
+                            } else {
+                                let c_idx = col.min(lines[li].chars().count());
+                                let b_idx: usize = lines[li].chars().take(c_idx).map(|c| c.len_utf8()).sum();
+                                lines[li].insert_str(b_idx, item);
+                            }
+                        }
+                        let txt = lines.join("\n");
+                        self.doc_mut().select_all();
+                        self.doc_mut().insert_str(&txt, now, true);
+                    } else {
+                        self.doc_mut().insert_str(&seq.join("\n"), now, true);
+                    }
+                    self.update_title();
+                    self.redraw();
+                }
+            }
             menu::ID_TOOL_SUM_SEL => {
                 let txt = if self.doc().has_selection() { self.doc().selected_text() } else { self.doc().lines[self.doc().caret.line].clone() };
                 let (sum, cnt) = tools::sum_numbers_in_text(&txt);
@@ -5001,7 +5500,7 @@ impl EditorApp {
                 rfd::MessageDialog::new()
                     .set_title("关于 MiniEdit")
                     .set_description(
-                        "MiniEdit 2.2.2（原生 Win32 + DirectWrite 版）\n\n\
+                        "MiniEdit 2.3.0（原生 Win32 + DirectWrite 版）\n\n\
                          轻量级独立桌面代码编辑器，直接解释 syntax/*.mac 与 theme/*.ini 规则文件。\n\
                          支持原生多色矢量图标主工具条、Markdown 专属格式工具栏与内置分屏实时预览、标题/代码折叠、双滚动条、设置弹窗、Git 面板与冲突解决、宏录制、8 色标记、列块编辑与 HTML/打印导出。",
                     )
@@ -5127,6 +5626,8 @@ impl EditorApp {
                     0xDD => { self.handle_command(menu::ID_SEL_BRACE); return true; }
                     0xC0 => { self.handle_command(menu::ID_SEL_JUMP_OUT_PAIR); return true; }
                     0x71 => { self.handle_command(menu::ID_MARKER_TOGGLE); return true; } // Ctrl+F2
+                    0x72 if shift => { self.handle_command(menu::ID_FIND_PREV_WORD); return true; } // Ctrl+Shift+F3
+                    0x72 => { self.handle_command(menu::ID_FIND_NEXT_WORD); return true; } // Ctrl+F3
                     0x25 => { self.doc_mut().move_word(false, shift); self.ensure_caret_visible(); self.redraw(); return true; }
                     0x27 => { self.doc_mut().move_word(true, shift); self.ensure_caret_visible(); self.redraw(); return true; }
                     0xBB => { self.handle_command(menu::ID_VIEW_ZOOM_IN); return true; }
@@ -5158,6 +5659,8 @@ impl EditorApp {
         if alt && !ctrl {
             match vk {
                 0x26 => { self.handle_command(menu::ID_EDIT_MOVE_UP); return true; }
+                0x25 => { self.handle_command(menu::ID_NAV_BACK); return true; } // Alt+Left
+                0x27 => { self.handle_command(menu::ID_NAV_FORWARD); return true; } // Alt+Right
                 0x28 => { self.handle_command(menu::ID_EDIT_MOVE_DOWN); return true; }
                 0x57 => { self.handle_command(menu::ID_SEL_WORD); return true; } // Alt+W
                 0x5A => { self.handle_command(menu::ID_VIEW_WORD_WRAP); return true; } // Alt+Z
@@ -6278,6 +6781,33 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             PostQuitMessage(0);
             LRESULT(0)
         }
+        dialogs::WM_APP_FIND_NEXT => { app.run_find_dlg_step(false); LRESULT(0) }
+        dialogs::WM_APP_FIND_PREV => { app.run_find_dlg_step(true); LRESULT(0) }
+        dialogs::WM_APP_FIND_ALL => { app.run_find_dlg_all(); LRESULT(0) }
+        dialogs::WM_APP_REPLACE_ONE => { app.run_replace_one(); LRESULT(0) }
+        dialogs::WM_APP_REPLACE_ALL => { app.run_replace_all(); LRESULT(0) }
+        dialogs::WM_APP_FIND_CHANGED => {
+            if let Some(ref dlg) = app.find_dlg {
+                app.search_opts = dlg.read_options();
+                if app.search_opts.incremental && !app.search_opts.query.is_empty() {
+                    let opts = app.search_opts.clone();
+                    if let Ok(Some((l, sc, ec))) = search::find_next_pos(&app.doc().lines, app.doc().caret.line, 0, false, &opts) {
+                        let d = app.doc_mut();
+                        d.anchor = Pos { line: l, col: sc };
+                        d.caret = Pos { line: l, col: ec };
+                        app.ensure_caret_visible();
+                    }
+                }
+            }
+            app.recompute_search_highlights();
+            app.redraw();
+            LRESULT(0)
+        }
+        dialogs::WM_APP_FIND_CLOSED => {
+            app.search_highlights.clear();
+            app.redraw();
+            LRESULT(0)
+        }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
@@ -6335,7 +6865,7 @@ fn main() {
         let w = ws.width.unwrap_or(1180.0) as i32;
         let h = ws.height.unwrap_or(760.0) as i32;
 
-        let title = to_wide("MiniEdit 2.2.2");
+        let title = to_wide("MiniEdit 2.3.0");
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             class_name,
@@ -6357,6 +6887,24 @@ fn main() {
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).into() {
             if let Some(app) = get_app(hwnd) {
+                if let Some(ref dlg) = app.find_dlg {
+                    if windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(dlg.hwnd).as_bool() {
+                        if msg.hwnd == dlg.hwnd || windows::Win32::UI::WindowsAndMessaging::IsChild(dlg.hwnd, msg.hwnd).as_bool() {
+                            if msg.message == WM_KEYDOWN && msg.wParam.0 == 0x1B {
+                                dlg.hide();
+                                continue;
+                            }
+                            if msg.message == WM_KEYDOWN && msg.wParam.0 == 0x0D {
+                                let shift = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
+                                app.run_find_dlg_step(shift);
+                                continue;
+                            }
+                            if windows::Win32::UI::WindowsAndMessaging::IsDialogMessageW(dlg.hwnd, &msg).as_bool() {
+                                continue;
+                            }
+                        }
+                    }
+                }
                 if app.find.visible && msg.message == WM_KEYDOWN && msg.wParam.0 == 0x0D {
                     app.handle_command(menu::ID_FIND_NEXT);
                     continue;
