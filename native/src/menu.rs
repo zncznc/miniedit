@@ -26,6 +26,7 @@ pub const ID_FILE_REOPEN_CLOSED: usize = 1012;
 pub const ID_FILE_COPY_PATH: usize = 1013;
 pub const ID_FILE_COPY_NAME: usize = 1014;
 pub const ID_FILE_OPEN_FOLDER: usize = 1015;
+pub const ID_FILE_PRINT: usize = 1017;
 pub const ID_FILE_EXIT: usize = 1019;
 pub const ID_FILE_RELOAD_UTF8: usize = 1020;
 pub const ID_FILE_RELOAD_GBK: usize = 1021;
@@ -127,6 +128,7 @@ pub const ID_VIEW_SPLIT_NONE: usize = 4036;
 pub const ID_VIEW_SPLIT_H: usize = 4037;
 pub const ID_VIEW_SPLIT_V: usize = 4038;
 pub const ID_VIEW_READING_MODE: usize = 4039;
+pub const ID_VIEW_HIDE_SINGLE_TAB: usize = 4040;
 pub const ID_DOCK_FILES: usize = 4020;
 pub const ID_DOCK_OPEN: usize = 4021;
 pub const ID_DOCK_OUTLINE: usize = 4022;
@@ -170,6 +172,7 @@ pub const ID_TOOL_DIFF: usize = 6018;
 pub const ID_TOOL_ENCRYPT: usize = 6019;
 pub const ID_TOOL_DECRYPT: usize = 6020;
 pub const ID_TOOL_DIFF_IGNORE_WS: usize = 6021;
+pub const ID_TOOLS_SETTINGS: usize = 6022;
 
 pub const ID_JSON_FORMAT: usize = 6030;
 pub const ID_JSON_MINIFY: usize = 6031;
@@ -184,6 +187,23 @@ pub const ID_MD_TOGGLE_TASK: usize = 6042;
 pub const ID_MD_HEADING_1: usize = 6043;
 pub const ID_MD_HEADING_2: usize = 6044;
 pub const ID_MD_HEADING_3: usize = 6045;
+pub const ID_MD_BOLD: usize = 6046;
+pub const ID_MD_ITALIC: usize = 6047;
+pub const ID_MD_UNDERLINE: usize = 6048;
+pub const ID_MD_HEADING_4: usize = 6049;
+pub const ID_MD_HEADING_5: usize = 6100;
+pub const ID_MD_HEADING_6: usize = 6101;
+pub const ID_MD_LINK: usize = 6102;
+pub const ID_MD_IMAGE: usize = 6103;
+pub const ID_MD_HR: usize = 6104;
+pub const ID_MD_CODE: usize = 6105;
+pub const ID_MD_UL: usize = 6106;
+pub const ID_MD_OL: usize = 6107;
+pub const ID_MD_TASK_DONE: usize = 6108;
+pub const ID_MD_QUOTE: usize = 6109;
+pub const ID_MD_TOC: usize = 6110;
+pub const ID_MD_PREVIEW_PANE: usize = 6111;
+pub const ID_MD_EXPORT_HTML: usize = 6112;
 
 pub const ID_GIT_REFRESH: usize = 6050;
 pub const ID_GIT_COMMIT: usize = 6051;
@@ -308,6 +328,7 @@ pub fn attach_menu(hwnd: HWND, themes: &[String], syntaxes: &[String], recent_fi
         add_item(m_file, ID_FILE_COPY_PATH, "复制完整路径");
         add_item(m_file, ID_FILE_COPY_NAME, "复制文件名");
         add_item(m_file, ID_FILE_OPEN_FOLDER, "打开所在文件夹");
+        add_item(m_file, ID_FILE_PRINT, "打印 / 打印预览...\tCtrl+P");
         add_sep(m_file);
         add_item(m_file, ID_FILE_CLOSE, "关闭(&C)\tCtrl+W");
         add_item(m_file, ID_FILE_CLOSE_OTHERS, "关闭其它窗口");
@@ -428,6 +449,8 @@ pub fn attach_menu(hwnd: HWND, themes: &[String], syntaxes: &[String], recent_fi
         add_item(m_view, ID_VIEW_COL_MARKER, "显示 80 列标线");
         add_item(m_view, ID_VIEW_HIGHLIGHT_SEL, "选中词全篇高亮");
         add_item(m_view, ID_VIEW_WORD_WRAP, "自动换行\tAlt+Z");
+        add_item(m_view, ID_VIEW_HIDE_SINGLE_TAB, "单文件时自动隐藏标签栏");
+        add_item(m_view, ID_MD_PREVIEW_PANE, "内置分屏 Markdown 预览");
         add_item(m_view, ID_VIEW_READING_MODE, "阅览模式（居中舒适列宽）");
         add_item(m_view, ID_VIEW_TOGGLE_DARK, "深色主题切换(&D)\tCtrl+Alt+D");
         add_item(m_view, ID_VIEW_GRAYSCALE_AA, "深色主题灰度平滑 (DirectWrite)");
@@ -529,13 +552,34 @@ pub fn attach_menu(hwnd: HWND, themes: &[String], syntaxes: &[String], recent_fi
         add_sub(m_tool, m_json, "JSON 工具(&J)");
 
         let m_md = CreatePopupMenu().unwrap();
-        add_item(m_md, ID_MD_FORMAT_TABLE, "格式化 GFM 表格");
-        add_item(m_md, ID_MD_INSERT_TABLE, "插入 3×3 表格骨架");
-        add_item(m_md, ID_MD_TOGGLE_TASK, "切换任务清单 (- [ ] / - [x])");
+        add_item(m_md, ID_MD_BOLD, "加粗 (**文本**)");
+        add_item(m_md, ID_MD_ITALIC, "倾斜 (*文本*)");
+        add_item(m_md, ID_MD_UNDERLINE, "下划线 (<u>文本</u>)");
         add_sep(m_md);
         add_item(m_md, ID_MD_HEADING_1, "切换一级标题 (#)");
         add_item(m_md, ID_MD_HEADING_2, "切换二级标题 (##)");
         add_item(m_md, ID_MD_HEADING_3, "切换三级标题 (###)");
+        add_item(m_md, ID_MD_HEADING_4, "切换四级标题 (####)");
+        add_item(m_md, ID_MD_HEADING_5, "切换五级标题 (#####)");
+        add_item(m_md, ID_MD_HEADING_6, "切换六级标题 (######)");
+        add_sep(m_md);
+        add_item(m_md, ID_MD_LINK, "插入链接");
+        add_item(m_md, ID_MD_IMAGE, "插入图片");
+        add_item(m_md, ID_MD_HR, "插入水平分割线");
+        add_item(m_md, ID_MD_CODE, "行内代码 / 代码块");
+        add_item(m_md, ID_MD_UL, "切换无序列表");
+        add_item(m_md, ID_MD_OL, "切换有序列表");
+        add_item(m_md, ID_MD_TOGGLE_TASK, "切换未完成任务 (- [ ])");
+        add_item(m_md, ID_MD_TASK_DONE, "切换已完成任务 (- [x])");
+        add_item(m_md, ID_MD_QUOTE, "切换引用块");
+        add_item(m_md, ID_MD_TOC, "生成目录 (TOC)");
+        add_sep(m_md);
+        add_item(m_md, ID_MD_FORMAT_TABLE, "格式化 GFM 表格");
+        add_item(m_md, ID_MD_INSERT_TABLE, "插入 3×3 表格骨架");
+        add_sep(m_md);
+        add_item(m_md, ID_MD_PREVIEW_PANE, "内置分屏实时预览");
+        add_item(m_md, ID_DOC_WEB_PREVIEW, "外部浏览器预览");
+        add_item(m_md, ID_MD_EXPORT_HTML, "导出为 HTML...");
         add_sub(m_tool, m_md, "Markdown 工具(&M)");
 
         let m_git = CreatePopupMenu().unwrap();
@@ -560,6 +604,8 @@ pub fn attach_menu(hwnd: HWND, themes: &[String], syntaxes: &[String], recent_fi
         add_item(m_tool, ID_TOOL_STATS, "文档字数统计");
         add_item(m_tool, ID_TOOL_DIFF, "文件差异对比 (Diff，含行内差异)...");
         add_item(m_tool, ID_TOOL_DIFF_IGNORE_WS, "文件差异对比（忽略空白与大小写）...");
+        add_sep(m_tool);
+        add_item(m_tool, ID_TOOLS_SETTINGS, "设置 / 首选项(&S)...");
         add_sub(bar, m_tool, "工具(&T)");
 
         let m_macro = CreatePopupMenu().unwrap();
@@ -719,6 +765,51 @@ pub fn show_git_context_menu(
         add_item_state(popup, ID_GIT_COMMIT, "提交更改...", true, false);
         add_item_state(popup, ID_GIT_REFRESH, "刷新", true, false);
 
+        let cmd = TrackPopupMenu(
+            popup,
+            TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            screen_x,
+            screen_y,
+            0,
+            hwnd,
+            None,
+        );
+        let _ = DestroyMenu(popup);
+        if cmd.0 > 0 { Some(cmd.0 as usize) } else { None }
+    }
+}
+
+pub fn show_toolbar_dropdown(hwnd: HWND, screen_x: i32, screen_y: i32, btn_id: usize) -> Option<usize> {
+    unsafe {
+        let popup = CreatePopupMenu().ok()?;
+        match btn_id {
+            ID_FILE_NEW => {
+                add_item(popup, ID_FILE_NEW, "空白文档\tCtrl+N");
+                add_sep(popup);
+                add_item(popup, ID_FILE_TPL_HTML, "HTML 文档");
+                add_item(popup, ID_FILE_TPL_MD, "Markdown 文档");
+                add_item(popup, ID_FILE_TPL_JSON, "JSON 文档");
+                add_item(popup, ID_FILE_TPL_CPP, "C/C++ 源文件");
+                add_item(popup, ID_FILE_TPL_JAVA, "Java 类");
+                add_item(popup, ID_FILE_TPL_PHP, "PHP 脚本");
+            }
+            ID_EDIT_PASTE => {
+                add_item(popup, ID_EDIT_PASTE, "粘贴\tCtrl+V");
+                add_item(popup, ID_EDIT_PASTE_TAIL, "粘贴到行尾");
+                add_sep(popup);
+                add_item(popup, ID_EDIT_COPY_APPEND, "复制并追加");
+                add_item(popup, ID_EDIT_CUT_APPEND, "剪切并追加");
+            }
+            ID_VIEW_WORD_WRAP => {
+                add_item(popup, ID_VIEW_WORD_WRAP, "切换自动换行\tAlt+Z");
+                add_item(popup, ID_VIEW_READING_MODE, "阅览模式（居中列宽）");
+                add_item(popup, ID_VIEW_COL_MARKER, "显示 80 列标线");
+            }
+            _ => {
+                let _ = DestroyMenu(popup);
+                return None;
+            }
+        }
         let cmd = TrackPopupMenu(
             popup,
             TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD | TPM_RIGHTBUTTON,

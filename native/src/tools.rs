@@ -364,7 +364,7 @@ pub fn display_width(s: &str) -> usize {
         .sum()
 }
 
-fn split_md_cells(line: &str) -> Vec<String> {
+pub fn split_md_cells(line: &str) -> Vec<String> {
     let mut t = line.trim();
     if let Some(rest) = t.strip_prefix('|') {
         t = rest;
@@ -394,7 +394,7 @@ fn split_md_cells(line: &str) -> Vec<String> {
     cells
 }
 
-fn is_md_delim_row(line: &str) -> bool {
+pub fn is_md_delim_row(line: &str) -> bool {
     let t = line.trim();
     if !t.contains('|') || !t.contains('-') {
         return false;
@@ -545,6 +545,357 @@ pub fn markdown_set_heading(line: &str, level: usize) -> String {
     }
 }
 
+pub fn markdown_toggle_prefix_lines(text: &str, prefix: &str) -> String {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let all_prefixed = lines
+        .iter()
+        .filter(|l| !l.trim().is_empty())
+        .all(|l| l.trim_start().starts_with(prefix));
+    lines
+        .iter()
+        .map(|l| {
+            let trimmed_start = l.trim_start();
+            let indent = &l[..l.len() - trimmed_start.len()];
+            if all_prefixed {
+                if let Some(rest) = trimmed_start.strip_prefix(prefix) {
+                    format!("{}{}", indent, rest)
+                } else {
+                    (*l).to_string()
+                }
+            } else if l.trim().is_empty() {
+                (*l).to_string()
+            } else {
+                format!("{}{}{}", indent, prefix, trimmed_start)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub fn markdown_toggle_ordered_lines(text: &str) -> String {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let is_ord = |s: &str| -> Option<usize> {
+        let t = s.trim_start();
+        let digits = t.chars().take_while(|c| c.is_ascii_digit()).count();
+        if digits > 0 && t[digits..].starts_with(". ") {
+            Some((s.len() - t.len()) + digits + 2)
+        } else {
+            None
+        }
+    };
+    let all_ord = lines.iter().filter(|l| !l.trim().is_empty()).all(|l| is_ord(l).is_some());
+    let mut n = 1usize;
+    lines
+        .iter()
+        .map(|l| {
+            if l.trim().is_empty() {
+                return (*l).to_string();
+            }
+            if all_ord {
+                if let Some(cut) = is_ord(l) {
+                    let indent = &l[..l.len() - l.trim_start().len()];
+                    return format!("{}{}", indent, &l[cut..]);
+                }
+                (*l).to_string()
+            } else {
+                let indent = &l[..l.len() - l.trim_start().len()];
+                let out = format!("{}{}. {}", indent, n, l.trim_start());
+                n += 1;
+                out
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub fn markdown_toggle_task_done_lines(lines: &[String], start_line: usize, end_line: usize) -> Vec<String> {
+    let s = start_line.min(lines.len().saturating_sub(1));
+    let e = end_line.min(lines.len().saturating_sub(1));
+    let mut out = lines.to_vec();
+    for line in out.iter_mut().take(e + 1).skip(s) {
+        let trimmed = line.trim_start();
+        let indent = line[..line.len() - trimmed.len()].to_string();
+        if let Some(rest) = trimmed.strip_prefix("- [x] ").or_else(|| trimmed.strip_prefix("- [X] ")) {
+            *line = format!("{}- [ ] {}", indent, rest);
+        } else if let Some(rest) = trimmed.strip_prefix("- [ ] ") {
+            *line = format!("{}- [x] {}", indent, rest);
+        } else if let Some(rest) = trimmed.strip_prefix("- ") {
+            *line = format!("{}- [x] {}", indent, rest);
+        } else {
+            *line = format!("{}- [x] {}", indent, trimmed);
+        }
+    }
+    out
+}
+
+pub fn markdown_generate_toc(lines: &[String]) -> String {
+    let mut toc = Vec::new();
+    let mut in_fence = false;
+    for l in lines {
+        let t = l.trim_start();
+        if t.starts_with("```") || t.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        if t.starts_with('#') {
+            let lv = t.chars().take_while(|&c| c == '#').count();
+            if (1..=6).contains(&lv) {
+                let rest = t[lv..].trim();
+                if !rest.is_empty() && (t.len() == lv || t[lv..].starts_with(' ') || t[lv..].starts_with('\t')) {
+                    let indent = "  ".repeat(lv - 1);
+                    let slug: String = rest
+                        .to_lowercase()
+                        .chars()
+                        .map(|c| if c.is_alphanumeric() || c == '-' || c > '\u{7f}' { c } else { '-' })
+                        .collect();
+                    toc.push(format!("{}- [{}](#{})", indent, rest, slug.trim_matches('-')));
+                }
+            }
+        }
+    }
+    if toc.is_empty() {
+        "- (无标题)".to_string()
+    } else {
+        toc.join("\n")
+    }
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+pub fn md_inline_to_html(input: &str) -> String {
+    let chars: Vec<char> = input.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '`' {
+            if let Some(end) = chars[i + 1..].iter().position(|&c| c == '`') {
+                let code: String = chars[i + 1..i + 1 + end].iter().collect();
+                out.push_str("<code>");
+                out.push_str(&html_escape(&code));
+                out.push_str("</code>");
+                i += end + 2;
+                continue;
+            }
+        }
+        if i + 1 < chars.len() && chars[i] == '*' && chars[i + 1] == '*' {
+            if let Some(pos) = (i + 2..chars.len().saturating_sub(1)).find(|&k| chars[k] == '*' && chars[k + 1] == '*') {
+                let inner: String = chars[i + 2..pos].iter().collect();
+                out.push_str("<strong>");
+                out.push_str(&md_inline_to_html(&inner));
+                out.push_str("</strong>");
+                i = pos + 2;
+                continue;
+            }
+        }
+        if i + 1 < chars.len() && chars[i] == '~' && chars[i + 1] == '~' {
+            if let Some(pos) = (i + 2..chars.len().saturating_sub(1)).find(|&k| chars[k] == '~' && chars[k + 1] == '~') {
+                let inner: String = chars[i + 2..pos].iter().collect();
+                out.push_str("<del>");
+                out.push_str(&md_inline_to_html(&inner));
+                out.push_str("</del>");
+                i = pos + 2;
+                continue;
+            }
+        }
+        if chars[i] == '*' {
+            if let Some(end) = chars[i + 1..].iter().position(|&c| c == '*') {
+                if end > 0 {
+                    let inner: String = chars[i + 1..i + 1 + end].iter().collect();
+                    out.push_str("<em>");
+                    out.push_str(&html_escape(&inner));
+                    out.push_str("</em>");
+                    i += end + 2;
+                    continue;
+                }
+            }
+        }
+        if chars[i] == '!' && i + 1 < chars.len() && chars[i + 1] == '[' {
+            let s: String = chars[i + 2..].iter().collect();
+            if let Some(rb) = s.find("](") {
+                if let Some(rp) = s[rb + 2..].find(')') {
+                    let alt = &s[..rb];
+                    let url = &s[rb + 2..rb + 2 + rp];
+                    out.push_str(&format!("<img src=\"{}\" alt=\"{}\" style=\"max-width:100%\">", html_escape(url), html_escape(alt)));
+                    i += 2 + s[..rb + 2 + rp + 1].chars().count();
+                    continue;
+                }
+            }
+        }
+        if chars[i] == '[' {
+            let s: String = chars[i + 1..].iter().collect();
+            if let Some(rb) = s.find("](") {
+                if let Some(rp) = s[rb + 2..].find(')') {
+                    let label = &s[..rb];
+                    let url = &s[rb + 2..rb + 2 + rp];
+                    out.push_str(&format!("<a href=\"{}\">{}</a>", html_escape(url), html_escape(label)));
+                    i += 1 + s[..rb + 2 + rp + 1].chars().count();
+                    continue;
+                }
+            }
+        }
+        match chars[i] {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            c => out.push(c),
+        }
+        i += 1;
+    }
+    out
+}
+
+pub fn markdown_to_html(title: &str, lines: &[String], dark: bool, auto_print: bool) -> String {
+    let mut body = String::new();
+    let mut i = 0;
+    let mut in_code = false;
+    while i < lines.len() {
+        let line = &lines[i];
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            if !in_code {
+                in_code = true;
+                body.push_str("<pre><code>");
+            } else {
+                in_code = false;
+                body.push_str("</code></pre>\n");
+            }
+            i += 1;
+            continue;
+        }
+        if in_code {
+            body.push_str(&html_escape(line));
+            body.push('\n');
+            i += 1;
+            continue;
+        }
+        if trimmed.is_empty() {
+            i += 1;
+            continue;
+        }
+        if trimmed == "---" || trimmed == "***" || trimmed == "* * *" || trimmed == "- - -" {
+            body.push_str("<hr>\n");
+            i += 1;
+            continue;
+        }
+        if trimmed.starts_with('#') {
+            let lv = trimmed.chars().take_while(|&c| c == '#').count();
+            if (1..=6).contains(&lv) && (trimmed.len() == lv || trimmed[lv..].starts_with(' ') || trimmed[lv..].starts_with('\t')) {
+                let text = trimmed[lv..].trim();
+                body.push_str(&format!("<h{}>{}</h{}>\n", lv, md_inline_to_html(text), lv));
+                i += 1;
+                continue;
+            }
+        }
+        if trimmed.starts_with('|') && i + 1 < lines.len() && is_md_delim_row(&lines[i + 1]) {
+            body.push_str("<table><thead><tr>");
+            for c in split_md_cells(line) {
+                body.push_str(&format!("<th>{}</th>", md_inline_to_html(c.trim())));
+            }
+            body.push_str("</tr></thead><tbody>\n");
+            i += 2;
+            while i < lines.len() && lines[i].trim_start().starts_with('|') {
+                body.push_str("<tr>");
+                for c in split_md_cells(&lines[i]) {
+                    body.push_str(&format!("<td>{}</td>", md_inline_to_html(c.trim())));
+                }
+                body.push_str("</tr>\n");
+                i += 1;
+            }
+            body.push_str("</tbody></table>\n");
+            continue;
+        }
+        if trimmed.starts_with('>') {
+            let text = trimmed.trim_start_matches('>').trim_start();
+            body.push_str(&format!("<blockquote>{}</blockquote>\n", md_inline_to_html(text)));
+            i += 1;
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("- [x] ").or_else(|| trimmed.strip_prefix("- [X] ")) {
+            body.push_str(&format!("<p class=\"task\"><input type=\"checkbox\" checked disabled> {}</p>\n", md_inline_to_html(rest)));
+            i += 1;
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("- [ ] ") {
+            body.push_str(&format!("<p class=\"task\"><input type=\"checkbox\" disabled> {}</p>\n", md_inline_to_html(rest)));
+            i += 1;
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")).or_else(|| trimmed.strip_prefix("+ ")) {
+            body.push_str("<ul>\n");
+            let mut cur = rest;
+            loop {
+                body.push_str(&format!("<li>{}</li>\n", md_inline_to_html(cur)));
+                i += 1;
+                if i >= lines.len() {
+                    break;
+                }
+                let nt = lines[i].trim_start();
+                if let Some(r) = nt.strip_prefix("- ").or_else(|| nt.strip_prefix("* ")).or_else(|| nt.strip_prefix("+ ")) {
+                    cur = r;
+                } else {
+                    break;
+                }
+            }
+            body.push_str("</ul>\n");
+            continue;
+        }
+        body.push_str(&format!("<p>{}</p>\n", md_inline_to_html(line)));
+        i += 1;
+    }
+    if in_code {
+        body.push_str("</code></pre>\n");
+    }
+    let (bg, fg, border, code_bg, link_fg) = if dark {
+        ("#1e1e1e", "#d4d4d4", "#3c3c3c", "#2d2d30", "#58a6ff")
+    } else {
+        ("#ffffff", "#24292f", "#d0d7de", "#f6f8fa", "#0969da")
+    };
+    let print_js = if auto_print {
+        "<script>window.addEventListener('load',function(){setTimeout(function(){window.print();},120);});</script>"
+    } else {
+        ""
+    };
+    format!(
+        "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>{}</title>\
+<style>body{{font-family:'Microsoft YaHei UI',system-ui,sans-serif;line-height:1.68;max-width:880px;margin:28px auto;padding:0 24px;background:{};color:{};}}\
+h1,h2{{border-bottom:1px solid {};padding-bottom:.3em;}}h1,h2,h3,h4,h5,h6{{margin-top:1.3em;margin-bottom:.5em;}}\
+code{{background:{};padding:.15em .4em;border-radius:4px;font-family:Consolas,'Courier New',monospace;font-size:.92em;}}\
+pre{{background:{};padding:12px 16px;border-radius:6px;overflow:auto;border:1px solid {};}}pre code{{padding:0;background:none;}}\
+blockquote{{border-left:4px solid #3b82f6;margin:10px 0;padding:4px 14px;opacity:.88;}}\
+table{{border-collapse:collapse;width:100%;margin:12px 0;}}th,td{{border:1px solid {};padding:6px 12px;text-align:left;}}th{{background:{};}}\
+a{{color:{};}}hr{{border:none;border-top:1px solid {};margin:18px 0;}}p.task{{margin:4px 0;}}\
+@media print{{body{{background:#fff;color:#000;max-width:none;margin:0;padding:12mm;}}@page{{margin:14mm;}}}}</style>{}</head><body>\n{}\n</body></html>",
+        html_escape(title), bg, fg, border, code_bg, code_bg, border, border, code_bg, link_fg, border, print_js, body
+    )
+}
+
+pub fn plain_code_to_print_html(title: &str, lines: &[String]) -> String {
+    let mut pre = String::new();
+    for (idx, l) in lines.iter().enumerate() {
+        pre.push_str(&format!("<span class=\"ln\">{:>4}</span> {}\n", idx + 1, html_escape(l)));
+    }
+    format!(
+        "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>{}</title>\
+<style>body{{font-family:Consolas,'Microsoft YaHei UI',monospace;font-size:12px;line-height:1.5;color:#111;margin:0;padding:10mm;}}\
+h3{{margin:0 0 10px 0;font-size:14px;border-bottom:1px solid #ccc;padding-bottom:4px;}}\
+pre{{margin:0;white-space:pre-wrap;word-break:break-all;}}.ln{{color:#888;user-select:none;padding-right:8px;}}\
+@page{{margin:12mm;}}</style>\
+<script>window.addEventListener('load',function(){{setTimeout(function(){{window.print();}},120);}});</script>\
+</head><body><h3>{}</h3><pre>{}</pre></body></html>",
+        html_escape(title),
+        html_escape(title),
+        pre
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -612,5 +963,15 @@ mod tests {
         assert_eq!(markdown_set_heading("hello", 2), "## hello");
         assert_eq!(markdown_set_heading("## hello", 2), "hello");
         assert_eq!(markdown_set_heading("## hello", 1), "# hello");
+
+        assert_eq!(markdown_toggle_prefix_lines("a\nb", "- "), "- a\n- b");
+        assert_eq!(markdown_toggle_prefix_lines("- a\n- b", "- "), "a\nb");
+        assert_eq!(markdown_toggle_ordered_lines("a\nb"), "1. a\n2. b");
+        let done = markdown_toggle_task_done_lines(&["todo".to_string()], 0, 0);
+        assert_eq!(done, vec!["- [x] todo"]);
+        let toc = markdown_generate_toc(&["# One".to_string(), "## Two".to_string()]);
+        assert!(toc.contains("- [One](#one)") && toc.contains("  - [Two](#two)"));
+        let html = markdown_to_html("Doc", &["# Hi".to_string(), "**bold** `x`".to_string()], false, false);
+        assert!(html.contains("<h1>Hi</h1>") && html.contains("<strong>bold</strong>") && html.contains("<code>x</code>"));
     }
 }

@@ -9,6 +9,7 @@ pub struct FoldMeta {
     pub fold_end: Option<String>,
     pub indent_start: Option<String>,
     pub folding_method: String,
+    pub fold_any_texts: Vec<(usize, String)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,6 +107,76 @@ fn indent_regions(lines: &[String], tab_size: usize, start_re: Option<&Regex>) -
     out
 }
 
+fn md_heading_level(line: &str) -> Option<usize> {
+    let trimmed = line.trim_start();
+    if !trimmed.starts_with('#') {
+        return None;
+    }
+    let count = trimmed.chars().take_while(|&c| c == '#').count();
+    if !(1..=6).contains(&count) {
+        return None;
+    }
+    let rest = &trimmed[count..];
+    if rest.is_empty() || rest.starts_with(' ') || rest.starts_with('\t') {
+        Some(count)
+    } else {
+        None
+    }
+}
+
+fn anytext_regions(lines: &[String], rules: &[(usize, String)]) -> Vec<FoldRegion> {
+    let has_md_heading = rules.iter().any(|(_, p)| p.contains("^#"));
+    let mut hits: Vec<(usize, usize)> = Vec::new();
+    let compiled: Vec<(usize, Regex)> = rules
+        .iter()
+        .filter_map(|(lv, pat)| Regex::new(pat).ok().map(|r| (*lv, r)))
+        .collect();
+    let mut in_fence = false;
+    for (i, line) in lines.iter().enumerate() {
+        let tr = line.trim_start();
+        if tr.starts_with("```") || tr.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        if has_md_heading {
+            if let Some(lv) = md_heading_level(line) {
+                hits.push((i, lv));
+                continue;
+            }
+        }
+        for (lv, re) in &compiled {
+            if re.is_match(line).unwrap_or(false) {
+                hits.push((i, (*lv).max(1)));
+                break;
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for idx in 0..hits.len() {
+        let (start, lv) = hits[idx];
+        let mut limit = lines.len();
+        for &(next_line, next_lv) in &hits[(idx + 1)..] {
+            if next_lv <= lv {
+                limit = next_line;
+                break;
+            }
+        }
+        let mut end = start;
+        for k in (start + 1)..limit {
+            if !lines[k].trim().is_empty() {
+                end = k;
+            }
+        }
+        if end > start {
+            out.push(FoldRegion { start, end });
+        }
+    }
+    out
+}
+
 pub fn fold_regions(lines: &[String], metas: &[FoldMeta], tab_size: usize) -> Vec<FoldRegion> {
     if lines.len() < 2 {
         return Vec::new();
@@ -113,6 +184,17 @@ pub fn fold_regions(lines: &[String], metas: &[FoldMeta], tab_size: usize) -> Ve
     let mut regions = Vec::new();
     let mut used_decl = false;
     for m in metas {
+        if m.folding_method.eq_ignore_ascii_case("anytext") || !m.fold_any_texts.is_empty() {
+            if !m.fold_any_texts.is_empty() {
+                let got = anytext_regions(lines, &m.fold_any_texts);
+                if !got.is_empty() {
+                    regions = got;
+                    used_decl = true;
+                    break;
+                }
+            }
+            continue;
+        }
         let fold_start = to_re(m.fold_start.as_deref());
         let fold_end = to_re(m.fold_end.as_deref());
         let indent_start = to_re(m.indent_start.as_deref());
@@ -168,4 +250,37 @@ pub fn visible_rows(
         };
     }
     VisibleRows { rows, by_start }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn markdown_heading_anytext_folds() {
+        let lines = vec![
+            "# Root".to_string(),
+            "intro".to_string(),
+            "## Sec A".to_string(),
+            "line 1".to_string(),
+            "".to_string(),
+            "## Sec B".to_string(),
+            "### Sub B1".to_string(),
+            "detail".to_string(),
+            "```md".to_string(),
+            "# Not heading".to_string(),
+            "```".to_string(),
+        ];
+        let metas = vec![FoldMeta {
+            folding_method: "anytext".to_string(),
+            fold_any_texts: vec![(0, "^#.*".to_string())],
+            ..Default::default()
+        }];
+        let regs = fold_regions(&lines, &metas, 4);
+        assert!(regs.contains(&FoldRegion { start: 0, end: 10 }));
+        assert!(regs.contains(&FoldRegion { start: 2, end: 3 }));
+        assert!(regs.contains(&FoldRegion { start: 5, end: 10 }));
+        assert!(regs.contains(&FoldRegion { start: 6, end: 10 }));
+        assert!(!regs.iter().any(|r| r.start == 9));
+    }
 }

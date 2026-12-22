@@ -17,6 +17,14 @@ fn default_true() -> bool {
     true
 }
 
+fn default_tab_size() -> usize {
+    4
+}
+
+fn default_line_spacing() -> u32 {
+    155
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct State {
     #[serde(default)]
@@ -33,12 +41,20 @@ pub struct State {
     pub show_tabbar: bool,
     #[serde(default = "default_true")]
     pub show_statusbar: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub show_ruler: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub show_minimap: bool,
     #[serde(default = "default_true")]
     pub auto_pair: bool,
+    #[serde(default = "default_true")]
+    pub hide_single_tab: bool,
+    #[serde(default = "default_tab_size")]
+    pub tab_size: usize,
+    #[serde(default = "default_line_spacing")]
+    pub line_spacing_pct: u32,
+    #[serde(default)]
+    pub ui_layout_version: u32,
     #[serde(default)]
     pub favorites: Vec<String>,
     #[serde(default)]
@@ -61,9 +77,13 @@ impl Default for State {
             show_toolbar: true,
             show_tabbar: true,
             show_statusbar: true,
-            show_ruler: true,
-            show_minimap: true,
+            show_ruler: false,
+            show_minimap: false,
             auto_pair: true,
+            hide_single_tab: true,
+            tab_size: 4,
+            line_spacing_pct: 155,
+            ui_layout_version: 2,
             favorites: Vec::new(),
             window: None,
             recent: Vec::new(),
@@ -109,12 +129,20 @@ impl State {
             show_tabbar: bool,
             #[serde(default = "default_true")]
             show_statusbar: bool,
-            #[serde(default = "default_true")]
+            #[serde(default)]
             show_ruler: bool,
-            #[serde(default = "default_true")]
+            #[serde(default)]
             show_minimap: bool,
             #[serde(default = "default_true")]
             auto_pair: bool,
+            #[serde(default = "default_true")]
+            hide_single_tab: bool,
+            #[serde(default = "default_tab_size")]
+            tab_size: usize,
+            #[serde(default = "default_line_spacing")]
+            line_spacing_pct: u32,
+            #[serde(default)]
+            ui_layout_version: u32,
             #[serde(default)]
             favorites: Vec<String>,
             #[serde(default)]
@@ -127,23 +155,45 @@ impl State {
             zoom: i32,
         }
         match serde_json::from_str::<Raw>(&text) {
-            Ok(raw) => State {
-                theme: raw.theme,
-                dark_theme: raw.dark_theme,
-                light_theme: raw.light_theme,
-                grayscale_aa: raw.grayscale_aa,
-                show_toolbar: raw.show_toolbar,
-                show_tabbar: raw.show_tabbar,
-                show_statusbar: raw.show_statusbar,
-                show_ruler: raw.show_ruler,
-                show_minimap: raw.show_minimap,
-                auto_pair: raw.auto_pair,
-                favorites: raw.favorites,
-                window: raw.window,
-                recent: raw.recent,
-                last_dir: raw.last_dir,
-                zoom: raw.zoom,
-            },
+            Ok(raw) => {
+                let mut st = State {
+                    theme: raw.theme,
+                    dark_theme: raw.dark_theme,
+                    light_theme: raw.light_theme,
+                    grayscale_aa: raw.grayscale_aa,
+                    show_toolbar: raw.show_toolbar,
+                    show_tabbar: raw.show_tabbar,
+                    show_statusbar: raw.show_statusbar,
+                    show_ruler: raw.show_ruler,
+                    show_minimap: raw.show_minimap,
+                    auto_pair: raw.auto_pair,
+                    hide_single_tab: raw.hide_single_tab,
+                    tab_size: raw.tab_size.clamp(2, 8),
+                    line_spacing_pct: raw.line_spacing_pct.clamp(125, 200),
+                    ui_layout_version: raw.ui_layout_version,
+                    favorites: raw.favorites,
+                    window: raw.window,
+                    recent: raw.recent,
+                    last_dir: raw.last_dir,
+                    zoom: raw.zoom,
+                };
+                // 从 2.2.0 升级到 2.2.1：默认清爽布局、鲜明高亮与清晰字号
+                if st.ui_layout_version < 2 {
+                    st.show_ruler = false;
+                    st.show_minimap = false;
+                    st.hide_single_tab = true;
+                    st.line_spacing_pct = 155;
+                    if st.zoom < -1 {
+                        st.zoom = 0;
+                    }
+                    if st.theme.is_empty() || st.theme.eq_ignore_ascii_case("Markdown.ini") {
+                        st.theme = "EverEdit.ini".to_string();
+                    }
+                    st.ui_layout_version = 2;
+                    st.save();
+                }
+                st
+            }
             Err(_) => State::default(),
         }
     }
@@ -162,6 +212,10 @@ impl State {
             "showRuler": self.show_ruler,
             "showMinimap": self.show_minimap,
             "autoPair": self.auto_pair,
+            "hideSingleTab": self.hide_single_tab,
+            "tabSize": self.tab_size,
+            "lineSpacingPct": self.line_spacing_pct,
+            "uiLayoutVersion": self.ui_layout_version,
             "favorites": self.favorites,
             "window": self.window,
             "recent": self.recent,

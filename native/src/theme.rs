@@ -51,6 +51,7 @@ impl Rgb {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TokenStyle {
+    pub bg: Option<Rgb>,
     pub fg: Option<Rgb>,
     pub bold: bool,
     pub italic: bool,
@@ -207,28 +208,32 @@ pub fn build_theme(name: &str, ini_text: &str, color_table: &HashMap<i32, String
             continue;
         }
         let key = cname.to_lowercase();
-        let (_, t_fg) = split_color(theme_map.get(&key));
+        let (t_bg, t_fg) = split_color(theme_map.get(&key));
+        let distinct_bg = t_bg.filter(|c| {
+            (c.r - bg.r).abs() + (c.g - bg.g).abs() + (c.b - bg.b).abs() > 0.03
+        });
         let bits = style_map
             .get(&key)
             .and_then(|s| s.parse::<u32>().ok())
             .unwrap_or(0);
         tokens[idx as usize] = TokenStyle {
+            bg: distinct_bg,
             fg: t_fg,
             bold: (bits & 1) != 0,
             italic: (bits & 2) != 0,
-            underline: (bits & 4) != 0,
+            underline: (bits & 4) != 0 || (bits & 16) != 0,
         };
     }
 
     let chrome_bg = if dark {
         Rgb::from_hex("#252526").unwrap()
     } else {
-        Rgb::from_hex("#f3f3f3").unwrap()
+        Rgb::from_hex("#eceff4").unwrap()
     };
     let chrome_border = if dark {
         Rgb::from_hex("#3c3c3c").unwrap()
     } else {
-        Rgb::from_hex("#d4d4d4").unwrap()
+        Rgb::from_hex("#d5dae2").unwrap()
     };
 
     let sel_bg_raw = pick(
@@ -252,12 +257,8 @@ pub fn build_theme(name: &str, ini_text: &str, color_table: &HashMap<i32, String
         let (hb, hf) = split_color(theme_map.get(&key));
         highlights[i] = (hb.unwrap_or(def_hl[i].0), hf.unwrap_or(def_hl[i].1));
     }
-    let ruler_bg = pick("Ruler", true, chrome_bg);
-    let ruler_fg = pick(
-        "Ruler",
-        false,
-        Rgb::from_hex(if dark { "#8890a0" } else { "#6b7280" }).unwrap(),
-    );
+    let ruler_bg = Rgb::from_hex(if dark { "#24262b" } else { "#f7f8fa" }).unwrap();
+    let ruler_fg = Rgb::from_hex(if dark { "#7b8494" } else { "#8a93a2" }).unwrap();
     let url_fg = pick(
         "Url",
         false,
@@ -299,5 +300,38 @@ pub fn build_theme(name: &str, ini_text: &str, color_table: &HashMap<i32, String
         bookmark_fg,
         highlights,
         tokens,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_bg_and_underline_parsed() {
+        let ini = r#"
+[Theme]
+Default=#FFFFFF,#000000
+Highlight2=#FF8040,#FFFFFF
+Comment1=#FFFFFF,#008000
+Url=#FFFFFF,#008080
+[Style]
+Url=16
+Comment1=1
+"#;
+        let mut table = HashMap::new();
+        table.insert(1, "Comment1".to_string());
+        table.insert(7, "Url".to_string());
+        table.insert(21, "Highlight2".to_string());
+        let th = build_theme("Test", ini, &table);
+        let hl2 = th.tokens[21];
+        assert!(hl2.bg.is_some(), "Highlight2 should preserve distinct bg");
+        let bg = hl2.bg.unwrap();
+        assert!((bg.r - 1.0).abs() < 0.02 && (bg.g - 0.502).abs() < 0.02 && (bg.b - 0.251).abs() < 0.02);
+        let fg = hl2.fg.unwrap();
+        assert!((fg.r - 1.0).abs() < 0.02 && (fg.g - 1.0).abs() < 0.02 && (fg.b - 1.0).abs() < 0.02);
+        assert!(th.tokens[1].bg.is_none(), "Same-as-default bg should collapse to None");
+        assert!(th.tokens[1].bold);
+        assert!(th.tokens[7].underline);
     }
 }

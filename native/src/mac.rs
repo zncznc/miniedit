@@ -46,6 +46,7 @@ pub struct RegionNode {
     pub fold_end: Option<String>,
     pub unfold_start: Option<String>,
     pub indent_start: Option<String>,
+    pub fold_any_texts: Vec<(usize, String)>,
     pub dead: bool,
 }
 
@@ -77,14 +78,16 @@ impl RegionNode {
             let fs = n.fold_start.clone();
             let fe = n.fold_end.clone().or_else(|| n.unfold_start.clone());
             let is = n.indent_start.clone();
-            if fs.is_some() || is.is_some() || !method.is_empty() {
-                let key = format!("{:?}|{:?}|{:?}|{}", fs, fe, is, method);
+            let fat = n.fold_any_texts.clone();
+            if fs.is_some() || is.is_some() || !method.is_empty() || !fat.is_empty() {
+                let key = format!("{:?}|{:?}|{:?}|{}|{:?}", fs, fe, is, method, fat);
                 if seen.insert(key) {
                     out.push(FoldMeta {
                         fold_start: fs,
                         fold_end: fe,
                         indent_start: is,
                         folding_method: method,
+                        fold_any_texts: fat,
                     });
                 }
             }
@@ -598,6 +601,17 @@ fn simplify_lookbehind(src: &str) -> String {
             && matches!(chars.get(i + 3), Some('=' | '!'))
         {
             if let Some(end) = match_paren(&chars, i) {
+                if i == 0 && chars[i + 3] == '=' {
+                    let inner: String = chars[i + 4..end].iter().collect();
+                    if let Some(rest) = inner.strip_prefix('^') {
+                        // 将 (?<=^REST) 改写为 ^(?:REST)，保留行首约束而不破坏捕获组编号
+                        out.push_str("^(?:");
+                        out.push_str(rest);
+                        out.push(')');
+                        i = end + 1;
+                        continue;
+                    }
+                }
                 i = end + 1;
                 continue;
             }
@@ -754,6 +768,10 @@ fn compile_pattern(raw: &str) -> (bool, String, Vec<&'static str>) {
         cur = next;
         notes.push(label);
         if Regex::new(&cur).is_ok() {
+            let t = cur.trim();
+            if matches!(t, "" | "." | ".+" | ".*" | ".+?" | ".*?") {
+                return (false, base, Vec::new());
+            }
             return (true, cur, notes);
         }
     }
@@ -1210,7 +1228,17 @@ pub fn interpret(source: &str, files: &HashMap<String, String>, entry_file: &str
                     None
                 }
             }
-            "addsnippet" | "addcalltip" | "setwordchars" | "setcase" | "foldanytext" | "addautocaseword" => {
+            "foldanytext" => {
+                if let ObjRef::Region(host) = obj_ref {
+                    let level = num(0, 0).max(0) as usize;
+                    let pat = str_arg(1, "");
+                    if !pat.is_empty() {
+                        ctx.arena[host].fold_any_texts.push((level, pat));
+                    }
+                }
+                Some(ExprRes::Void)
+            }
+            "addsnippet" | "addcalltip" | "setwordchars" | "setcase" | "addautocaseword" => {
                 Some(ExprRes::Void)
             }
             _ => {
@@ -1321,7 +1349,9 @@ pub fn interpret(source: &str, files: &HashMap<String, String>, entry_file: &str
                         ExprRes::Num(nv) => {
                             ctx.env_vals.insert(key, Val::Num(nv));
                             if name.len() >= 6 && name[..6].eq_ignore_ascii_case("COLOR_") {
-                                ctx.color_table.insert(nv, name[6..].to_string());
+                                // 保留 const.mac 中首个标准颜色名（如 WORD1=16 / HIGHLIGHT2=21），
+                                // 防止后方别名（如 CLASS=16 / LABEL=21）将其覆盖导致主题查不到颜色。
+                                ctx.color_table.entry(nv).or_insert_with(|| name[6..].to_string());
                             }
                         }
                         ExprRes::Str(sv) => {

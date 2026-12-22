@@ -8,6 +8,7 @@ mod dock;
 mod fold;
 mod git;
 mod highlight;
+mod icons;
 mod mac;
 mod macro_rec;
 mod menu;
@@ -33,16 +34,18 @@ use windows::Win32::Graphics::Direct2D::Common::{
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1RenderTarget,
-    ID2D1SolidColorBrush, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-    D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES,
+    ID2D1SolidColorBrush, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_HWND_RENDER_TARGET_PROPERTIES,
+    D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES, D2D1_ROUNDED_RECT,
     D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_ITALIC,
     DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL,
-    DWRITE_HIT_TEST_METRICS, DWRITE_LINE_SPACING_METHOD_UNIFORM, DWRITE_TEXT_RANGE,
-    DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_HIT_TEST_METRICS, DWRITE_LINE_SPACING_METHOD_UNIFORM,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_RANGE, DWRITE_TRIMMING,
+    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
     DWRITE_WORD_WRAPPING_WRAP,
 };
 use windows::Win32::Graphics::Gdi::{
@@ -58,8 +61,10 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Input::Ime::{
     ImmGetContext, ImmReleaseContext, ImmSetCompositionWindow, CFS_POINT, COMPOSITIONFORM,
 };
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_CONTROL, VK_MENU, VK_SHIFT,
+    EnableWindow, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE,
+    TRACKMOUSEEVENT, VK_CONTROL, VK_MENU, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -69,12 +74,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage,
     BM_GETCHECK, BS_AUTOCHECKBOX, BS_PUSHBUTTON, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT,
     ES_AUTOHSCROLL, GWLP_USERDATA, GWL_EXSTYLE, GWL_STYLE, HTCLIENT, HWND_TOP, IDC_ARROW,
-    IDC_IBEAM, LWA_ALPHA, MSG, SWP_FRAMECHANGED, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE, WM_CHAR,
-    WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_CREATE, WM_DESTROY, WM_DROPFILES, WM_HSCROLL,
-    WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN,
-    WM_SETCURSOR, WM_SETFOCUS, WM_SETFONT, WM_SIZE, WM_TIMER, WM_VSCROLL, WNDCLASSEXW, WS_BORDER,
-    WS_CHILD, WS_EX_LAYERED, WS_OVERLAPPEDWINDOW, WS_TABSTOP,
+    IDC_HAND, IDC_IBEAM, LWA_ALPHA, MSG, SWP_FRAMECHANGED, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE,
+    WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_CREATE, WM_DESTROY, WM_DROPFILES,
+    WM_HSCROLL, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCMOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_SETCURSOR, WM_SETFOCUS, WM_SETFONT, WM_SIZE,
+    WM_TIMER, WM_VSCROLL, WNDCLASSEXW, WS_BORDER, WS_CHILD, WS_EX_LAYERED, WS_OVERLAPPEDWINDOW,
+    WS_TABSTOP,
 };
 
 use bundle::{ref_dir, ReferenceBundle};
@@ -86,8 +92,10 @@ const TAB_BAR_H: f32 = 30.0;
 const RULER_H: f32 = 20.0;
 const MINIMAP_W: f32 = 72.0;
 const STATUS_BAR_H: f32 = 24.0;
-const GUTTER_W: f32 = 58.0;
-const SCROLLBAR_W: f32 = 14.0;
+const GUTTER_W: f32 = 60.0;
+const SCROLLBAR_W: f32 = 15.0;
+const HSCROLL_H: f32 = 14.0;
+const SB_BTN_H: f32 = 15.0;
 const FIND_BAR_H: f32 = 36.0;
 const DOCK_W: f32 = 248.0;
 const PANEL_H: f32 = 156.0;
@@ -213,6 +221,7 @@ enum SplitMode {
 enum StartAction {
     Cmd(usize),
     OpenPath(String),
+    NewTemplate(&'static str),
 }
 
 struct EditorApp {
@@ -222,6 +231,15 @@ struct EditorApp {
     rt: Option<ID2D1HwndRenderTarget>,
     code_fmt: IDWriteTextFormat,
     ui_fmt: IDWriteTextFormat,
+    ruler_fmt: IDWriteTextFormat,
+    start_title_fmt: IDWriteTextFormat,
+    md_badge_fmt: IDWriteTextFormat,
+    md_bold_fmt: IDWriteTextFormat,
+    md_italic_fmt: IDWriteTextFormat,
+    preview_h1_fmt: IDWriteTextFormat,
+    preview_h2_fmt: IDWriteTextFormat,
+    preview_h3_fmt: IDWriteTextFormat,
+    preview_body_fmt: IDWriteTextFormat,
     bundle: ReferenceBundle,
     snippets: HashMap<String, Vec<snippets::Snippet>>,
     calltips: HashMap<String, HashMap<String, String>>,
@@ -288,6 +306,19 @@ struct EditorApp {
     ac_prefix_len: usize,
     dragging_minimap: bool,
     start_page_rects: Vec<(f32, f32, f32, f32, StartAction)>,
+    hide_single_tab: bool,
+    line_spacing_pct: u32,
+    tab_size: usize,
+    md_preview_visible: bool,
+    md_preview_scroll: f32,
+    md_toolbar_rects: Vec<toolbar::MdToolRect>,
+    hover_md_tool_id: Option<usize>,
+    hover_start_idx: Option<usize>,
+    tracking_mouse: bool,
+    dragging_hscroll: bool,
+    hsb_drag_offset: f32,
+    max_line_px: f32,
+    col_drag_anchor: Option<Pos>,
 }
 
 impl EditorApp {
@@ -310,7 +341,7 @@ impl EditorApp {
         };
         let theme = bundle.load_theme(&theme_name);
 
-        let font_sz = (14.0 + zoom as f32).max(9.0);
+        let font_sz = (14.5 + zoom as f32).max(9.0);
         let code_fmt = unsafe {
             dwrite.CreateTextFormat(
                 w!("Consolas"),
@@ -319,6 +350,118 @@ impl EditorApp {
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
                 font_sz,
+                w!("zh-CN"),
+            )?
+        };
+        let ruler_fmt = unsafe {
+            let f = dwrite.CreateTextFormat(
+                w!("Segoe UI"),
+                None,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                9.5,
+                w!("zh-CN"),
+            )?;
+            let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            f
+        };
+        let start_title_fmt = unsafe {
+            let f = dwrite.CreateTextFormat(
+                w!("Microsoft YaHei UI"),
+                None,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                16.0,
+                w!("zh-CN"),
+            )?;
+            let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            f
+        };
+        let md_badge_fmt = unsafe {
+            let f = dwrite.CreateTextFormat(
+                w!("Segoe UI"),
+                None,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                11.0,
+                w!("zh-CN"),
+            )?;
+            let _ = f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            f
+        };
+        let md_bold_fmt = unsafe {
+            let f = dwrite.CreateTextFormat(
+                w!("Georgia"),
+                None,
+                DWRITE_FONT_WEIGHT_BOLD,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                13.5,
+                w!("zh-CN"),
+            )?;
+            let _ = f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            f
+        };
+        let md_italic_fmt = unsafe {
+            let f = dwrite.CreateTextFormat(
+                w!("Georgia"),
+                None,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_FONT_STYLE_ITALIC,
+                DWRITE_FONT_STRETCH_NORMAL,
+                13.5,
+                w!("zh-CN"),
+            )?;
+            let _ = f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            f
+        };
+        let preview_h1_fmt = unsafe {
+            dwrite.CreateTextFormat(
+                w!("Microsoft YaHei UI"),
+                None,
+                DWRITE_FONT_WEIGHT_BOLD,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                21.0,
+                w!("zh-CN"),
+            )?
+        };
+        let preview_h2_fmt = unsafe {
+            dwrite.CreateTextFormat(
+                w!("Microsoft YaHei UI"),
+                None,
+                DWRITE_FONT_WEIGHT_BOLD,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                17.0,
+                w!("zh-CN"),
+            )?
+        };
+        let preview_h3_fmt = unsafe {
+            dwrite.CreateTextFormat(
+                w!("Microsoft YaHei UI"),
+                None,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                14.5,
+                w!("zh-CN"),
+            )?
+        };
+        let preview_body_fmt = unsafe {
+            dwrite.CreateTextFormat(
+                w!("Microsoft YaHei UI"),
+                None,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                13.5,
                 w!("zh-CN"),
             )?
         };
@@ -370,6 +513,9 @@ impl EditorApp {
         let show_ruler = app_state.show_ruler;
         let show_minimap = app_state.show_minimap;
         let auto_pair = app_state.auto_pair;
+        let hide_single_tab = app_state.hide_single_tab;
+        let line_spacing_pct = app_state.line_spacing_pct.clamp(125, 200);
+        let tab_size = app_state.tab_size.clamp(2, 8);
         let mut app = Self {
             hwnd,
             d2d,
@@ -377,6 +523,15 @@ impl EditorApp {
             rt: None,
             code_fmt,
             ui_fmt,
+            ruler_fmt,
+            start_title_fmt,
+            md_badge_fmt,
+            md_bold_fmt,
+            md_italic_fmt,
+            preview_h1_fmt,
+            preview_h2_fmt,
+            preview_h3_fmt,
+            preview_body_fmt,
             bundle,
             snippets,
             calltips,
@@ -387,7 +542,7 @@ impl EditorApp {
             active: 0,
             zoom,
             dpi,
-            line_h: (font_sz * 1.48).ceil(),
+            line_h: (font_sz * (line_spacing_pct as f32 / 100.0)).ceil().max(font_sz + 4.0),
             caret_visible: true,
             dragging: false,
             dragging_sb: false,
@@ -443,13 +598,26 @@ impl EditorApp {
             ac_prefix_len: 0,
             dragging_minimap: false,
             start_page_rects: Vec::new(),
+            hide_single_tab,
+            line_spacing_pct,
+            tab_size,
+            md_preview_visible: false,
+            md_preview_scroll: 0.0,
+            md_toolbar_rects: Vec::new(),
+            hover_md_tool_id: None,
+            hover_start_idx: None,
+            tracking_mouse: false,
+            dragging_hscroll: false,
+            hsb_drag_offset: 0.0,
+            max_line_px: 0.0,
+            col_drag_anchor: None,
         };
 
         app.init_find_bar();
         app.open_initial_tabs();
         app.refresh_menu();
         app.update_title();
-        app.log_output("MiniEdit 2.2.0 就绪。");
+        app.log_output("MiniEdit 2.2.1 就绪。");
         Ok(app)
     }
 
@@ -514,7 +682,7 @@ impl EditorApp {
             return;
         }
 
-        let y = self.toolbar_height() + self.tabbar_height() + 6.0;
+        let y = self.toolbar_height() + self.md_toolbar_height() + self.tabbar_height() + 6.0;
         let mut x = 10.0;
         let single_input = self.find.goto_mode
             || self.find.find_in_files_mode
@@ -942,8 +1110,8 @@ impl EditorApp {
         self.zoom = next_zoom.clamp(-4, 12);
         self.app_state.zoom = self.zoom;
         self.app_state.save();
-        let font_sz = (14.0 + self.zoom as f32).max(9.0);
-        self.line_h = (font_sz * 1.48).ceil();
+        let font_sz = (14.5 + self.zoom as f32).max(9.0);
+        self.line_h = (font_sz * (self.line_spacing_pct as f32 / 100.0)).ceil().max(font_sz + 4.0);
         if let Ok(fmt) = unsafe {
             self.dwrite.CreateTextFormat(
                 w!("Consolas"),
@@ -959,6 +1127,44 @@ impl EditorApp {
         }
         self.ensure_caret_visible();
         self.redraw();
+    }
+
+    fn is_markdown_active(&self) -> bool {
+        let d = self.doc();
+        let name = d.title.to_lowercase();
+        d.syntax_name.eq_ignore_ascii_case("markdown.mac")
+            || name.ends_with(".md")
+            || name.ends_with(".markdown")
+    }
+
+    fn md_toolbar_height(&self) -> f32 {
+        if self.show_toolbar && !self.focus_mode && !self.show_start_page && self.is_markdown_active() {
+            toolbar::MD_TOOLBAR_H
+        } else {
+            0.0
+        }
+    }
+
+    fn hscroll_height(&self) -> f32 {
+        if !self.word_wrap && !self.focus_mode && !self.show_start_page {
+            HSCROLL_H
+        } else {
+            0.0
+        }
+    }
+
+    fn md_preview_width(&self) -> f32 {
+        if self.md_preview_visible && !self.focus_mode && !self.show_start_page {
+            let (_, _, w, _) = self.client_dip();
+            let avail = (w - self.dock_width() - self.minimap_width() - SCROLLBAR_W).max(0.0);
+            if avail >= 420.0 {
+                (avail * 0.45).clamp(240.0, 620.0)
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        }
     }
 
     fn client_dip(&self) -> (f32, f32, f32, f32) {
@@ -977,7 +1183,13 @@ impl EditorApp {
     }
 
     fn tabbar_height(&self) -> f32 {
-        if self.show_tabbar && !self.focus_mode { TAB_BAR_H } else { 0.0 }
+        if !self.show_tabbar || self.focus_mode {
+            return 0.0;
+        }
+        if self.hide_single_tab && self.tabs.len() <= 1 && !self.show_start_page {
+            return 0.0;
+        }
+        TAB_BAR_H
     }
 
     fn statusbar_height(&self) -> f32 {
@@ -1002,6 +1214,7 @@ impl EditorApp {
 
     fn editor_top(&self) -> f32 {
         self.toolbar_height()
+            + self.md_toolbar_height()
             + self.tabbar_height()
             + if self.find.visible { FIND_BAR_H } else { 0.0 }
             + self.ruler_height()
@@ -1009,7 +1222,8 @@ impl EditorApp {
 
     fn editor_height(&self) -> f32 {
         let (_, _, _, h) = self.client_dip();
-        (h - self.editor_top() - self.statusbar_height() - self.panel_height()).max(self.line_h)
+        (h - self.editor_top() - self.statusbar_height() - self.panel_height() - self.hscroll_height())
+            .max(self.line_h)
     }
 
     fn refresh_menu(&self) {
@@ -1039,10 +1253,13 @@ impl EditorApp {
     }
 
     fn open_web_preview(&mut self) {
+        let is_md = self.is_markdown_active();
         let d = self.doc();
-        let is_md = d.syntax_name.eq_ignore_ascii_case("markdown.mac")
-            || d.title.to_lowercase().ends_with(".md");
-        let html = session::render_preview_html(&d.title, &d.full_text(), is_md, self.theme.dark);
+        let html = if is_md {
+            tools::markdown_to_html(&d.title, &d.lines, self.theme.dark, false)
+        } else {
+            session::render_preview_html(&d.title, &d.full_text(), false, self.theme.dark)
+        };
         let dir = PathBuf::from(r"D:\.temp");
         let _ = std::fs::create_dir_all(&dir);
         let out_path = dir.join("miniedit_preview.html");
@@ -1050,6 +1267,94 @@ impl EditorApp {
             let p = out_path.to_string_lossy().into_owned();
             self.open_external_url(&p);
         }
+    }
+
+    fn export_markdown_html(&mut self) {
+        let def_name = format!(
+            "{}.html",
+            self.doc().title.trim_end_matches(".md").trim_end_matches(".markdown")
+        );
+        if let Some(path) = rfd::FileDialog::new()
+            .set_title("导出为 HTML")
+            .add_filter("HTML 文件 (*.html)", &["html", "htm"])
+            .set_file_name(&def_name)
+            .save_file()
+        {
+            let html = tools::markdown_to_html(&self.doc().title, &self.doc().lines, false, false);
+            if std::fs::write(&path, html.as_bytes()).is_ok() {
+                self.log_output(&format!("已导出 HTML：{}", path.display()));
+                self.open_external_url(&path.to_string_lossy());
+            }
+        }
+    }
+
+    fn open_print_preview(&mut self) {
+        let html = if self.is_markdown_active() {
+            tools::markdown_to_html(&self.doc().title, &self.doc().lines, false, true)
+        } else {
+            tools::plain_code_to_print_html(&self.doc().title, &self.doc().lines)
+        };
+        let dir = PathBuf::from(r"D:\.temp");
+        let _ = std::fs::create_dir_all(&dir);
+        let out_path = dir.join("miniedit_print.html");
+        if std::fs::write(&out_path, html.as_bytes()).is_ok() {
+            let p = out_path.to_string_lossy().into_owned();
+            self.open_external_url(&p);
+        }
+    }
+
+    fn open_settings_dialog(&mut self) {
+        let theme_idx = self
+            .bundle
+            .theme_names
+            .iter()
+            .position(|t| t == &self.theme.name)
+            .unwrap_or(0);
+        let res = show_settings_dialog(
+            self.hwnd,
+            &self.bundle.theme_names,
+            theme_idx,
+            self.zoom,
+            self.line_spacing_pct,
+            self.tab_size,
+            self.hide_single_tab,
+            self.show_ruler,
+            self.show_minimap,
+            self.auto_pair,
+            self.app_state.grayscale_aa,
+        );
+        if let Some(cfg) = res {
+            if let Some(name) = self.bundle.theme_names.get(cfg.theme_idx).cloned() {
+                self.theme = self.bundle.load_theme(&name);
+                self.app_state.theme = name;
+            }
+            self.line_spacing_pct = cfg.line_spacing_pct.clamp(125, 200);
+            self.tab_size = cfg.tab_size.clamp(2, 8);
+            self.hide_single_tab = cfg.hide_single_tab;
+            self.show_ruler = cfg.show_ruler;
+            self.show_minimap = cfg.show_minimap;
+            self.auto_pair = cfg.auto_pair;
+            self.app_state.line_spacing_pct = self.line_spacing_pct;
+            self.app_state.tab_size = self.tab_size;
+            self.app_state.hide_single_tab = self.hide_single_tab;
+            self.app_state.show_ruler = self.show_ruler;
+            self.app_state.show_minimap = self.show_minimap;
+            self.app_state.auto_pair = self.auto_pair;
+            self.app_state.grayscale_aa = cfg.grayscale_aa;
+            self.set_zoom(cfg.zoom);
+            self.layout_find_bar();
+            self.redraw();
+        }
+    }
+
+    fn md_wrap_selection(&mut self, prefix: &str, suffix: &str, placeholder: &str) {
+        let now = now_ms();
+        let sel = self.doc().selected_text();
+        let body = if sel.is_empty() { placeholder } else { &sel };
+        let rep = format!("{}{}{}", prefix, body, suffix);
+        self.doc_mut().insert_str(&rep, now, true);
+        self.update_title();
+        self.redraw();
     }
 
     fn save_session_now(&mut self) {
@@ -1571,7 +1876,7 @@ impl EditorApp {
     fn wrap_width(&self) -> f32 {
         if self.word_wrap {
             let (_, _, w, _) = self.client_dip();
-            let base = (w - self.dock_width() - GUTTER_W - SCROLLBAR_W - self.minimap_width() - 14.0).max(80.0);
+            let base = (w - self.dock_width() - GUTTER_W - SCROLLBAR_W - self.minimap_width() - self.md_preview_width() - 16.0).max(80.0);
             if self.doc().reading_mode {
                 base.min(780.0)
             } else {
@@ -1614,12 +1919,36 @@ impl EditorApp {
         if total_h <= ed_h {
             return None;
         }
+        let track_top = ed_top + SB_BTN_H;
+        let track_h = (ed_h - SB_BTN_H * 2.0).max(24.0);
         let max_scroll = (total_h - ed_h * 0.5).max(1.0);
-        let thumb_h = ((ed_h / total_h) * ed_h).clamp(28.0, ed_h);
-        let track_span = (ed_h - thumb_h).max(1.0);
+        let thumb_h = ((ed_h / total_h) * track_h).clamp(24.0, track_h);
+        let track_span = (track_h - thumb_h).max(1.0);
         let ratio = (self.doc().scroll_y / max_scroll).clamp(0.0, 1.0);
-        let thumb_y = ed_top + ratio * track_span;
+        let thumb_y = track_top + ratio * track_span;
         Some((w - SCROLLBAR_W, ed_top, thumb_y, thumb_h, max_scroll))
+    }
+
+    fn hscroll_thumb_rect(&self) -> Option<(f32, f32, f32, f32, f32)> {
+        let hs_h = self.hscroll_height();
+        if hs_h <= 0.0 {
+            return None;
+        }
+        let (_, _, w, h) = self.client_dip();
+        let dock_w = self.dock_width();
+        let ed_right = (w - SCROLLBAR_W - self.minimap_width() - self.md_preview_width()).max(dock_w + GUTTER_W + 40.0);
+        let x_start = dock_w + GUTTER_W;
+        let bar_w = (ed_right - x_start).max(60.0);
+        let max_x = (self.max_line_px - (bar_w - 24.0)).max(0.0);
+        let track_x = x_start + SB_BTN_H;
+        let track_w = (bar_w - SB_BTN_H * 2.0).max(24.0);
+        let total_w = self.max_line_px.max(bar_w);
+        let thumb_w = ((bar_w / total_w) * track_w).clamp(28.0, track_w);
+        let span = (track_w - thumb_w).max(1.0);
+        let ratio = if max_x > 0.0 { (self.doc().scroll_x / max_x).clamp(0.0, 1.0) } else { 0.0 };
+        let thumb_x = track_x + ratio * span;
+        let top = (h - self.statusbar_height() - self.panel_height() - hs_h).max(0.0);
+        Some((x_start, top, thumb_x, thumb_w, max_x))
     }
 
     fn make_line_layout(
@@ -1675,6 +2004,11 @@ impl EditorApp {
                 if style.italic {
                     unsafe {
                         let _ = layout.SetFontStyle(DWRITE_FONT_STYLE_ITALIC, range);
+                    }
+                }
+                if style.underline {
+                    unsafe {
+                        let _ = layout.SetUnderline(true, range);
                     }
                 }
             }
@@ -1853,15 +2187,18 @@ impl EditorApp {
         let rt: ID2D1RenderTarget = hwnd_rt.cast().unwrap();
         let (_, _, w, h) = self.client_dip();
         let tb_h = self.toolbar_height();
+        let md_tb_h = self.md_toolbar_height();
         let tab_h = self.tabbar_height();
         let rl_h = self.ruler_height();
         let mm_w = self.minimap_width();
+        let pv_w = self.md_preview_width();
+        let hs_h = self.hscroll_height();
         let dock_w = self.dock_width();
         let panel_h = self.panel_height();
         let ed_top = self.editor_top();
         let sb_h = self.statusbar_height();
-        let ed_bottom = (h - sb_h - panel_h).max(ed_top);
-        let editor_right = (w - SCROLLBAR_W - mm_w).max(dock_w + GUTTER_W + 40.0);
+        let ed_bottom = (h - sb_h - panel_h - hs_h).max(ed_top);
+        let editor_right = (w - SCROLLBAR_W - mm_w - pv_w).max(dock_w + GUTTER_W + 40.0);
         let conflict_count = git::scan_conflicts(&self.doc().lines).len();
 
         let vis = self.doc().visible_rows();
@@ -1964,8 +2301,17 @@ impl EditorApp {
                 );
             }
 
+            let mut max_w_seen = 0.0f32;
             for (vy, row_h, li, layout_opt) in &line_layouts {
                 let y = ed_top + *vy - scroll_y;
+                if let Some(ref lay) = layout_opt {
+                    let mut m = Default::default();
+                    if lay.GetMetrics(&mut m).is_ok() {
+                        if m.widthIncludingTrailingWhitespace > max_w_seen {
+                            max_w_seen = m.widthIncludingTrailingWhitespace;
+                        }
+                    }
+                }
 
                 if *li == caret.line {
                     if let Some(ref br) = b_active {
@@ -1973,7 +2319,7 @@ impl EditorApp {
                             &D2D_RECT_F {
                                 left: dock_w + GUTTER_W,
                                 top: y,
-                                right: w,
+                                right: editor_right,
                                 bottom: y + *row_h,
                             },
                             br,
@@ -2031,22 +2377,24 @@ impl EditorApp {
                         Default::default(),
                     );
                     if let Some(&is_collapsed) = fold_starts.get(li) {
-                        let arrow = if is_collapsed { "▸" } else { "▾" };
-                        let aw = to_wide(arrow);
-                        rt.DrawText(
-                            &aw[..aw.len() - 1],
-                            &self.ui_fmt,
-                            &D2D_RECT_F {
-                                left: dock_w + GUTTER_W - 15.0,
-                                top: y + 1.0,
-                                right: dock_w + GUTTER_W - 2.0,
-                                bottom: y + self.line_h,
-                            },
-                            gf,
-                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                            Default::default(),
+                        icons::draw_fold_chevron(
+                            &self.d2d,
+                            &rt,
+                            dock_w + GUTTER_W - 9.5,
+                            y + self.line_h * 0.5,
+                            is_collapsed,
+                            self.theme.dark,
                         );
                     }
+                }
+                if let Some(ref bd) = b_border {
+                    rt.DrawLine(
+                        D2D_POINT_2F { x: dock_w + GUTTER_W - 0.5, y: ed_top },
+                        D2D_POINT_2F { x: dock_w + GUTTER_W - 0.5, y: ed_bottom },
+                        bd,
+                        1.0,
+                        None,
+                    );
                 }
 
                 // 选区背景（支持自动换行后的多视觉行精确高亮）
@@ -2218,6 +2566,42 @@ impl EditorApp {
                     }
                 }
 
+                // 语法 Token 独立背景色块（如 Highlight2 珊瑚橙底白字）
+                if let Some(ref layout) = layout_opt {
+                    let line_str = &self.tabs[self.active].lines[*li];
+                    if let Some(line_spans) = self.tabs[self.active].spans.get(*li) {
+                        for sp in line_spans {
+                            let idx = sp.color.clamp(0, 63) as usize;
+                            if let Some(tbg) = self.theme.tokens[idx].bg {
+                                let u0 = byte_to_utf16(line_str, sp.start);
+                                let u1 = byte_to_utf16(line_str, sp.end);
+                                if u1 > u0 {
+                                    if let Some(ref tbb) = mk_brush(tbg) {
+                                        let mut metrics_buf = vec![DWRITE_HIT_TEST_METRICS::default(); 16];
+                                        let mut actual = 0u32;
+                                        let _ = layout.HitTestTextRange(u0, u1 - u0, 0.0, 0.0, Some(&mut metrics_buf), &mut actual);
+                                        for m in metrics_buf.iter().take(actual as usize) {
+                                            let l = (dock_w + GUTTER_W + 6.0 + m.left - scroll_x).max(dock_w + GUTTER_W);
+                                            let r = (dock_w + GUTTER_W + 6.0 + m.left + m.width - scroll_x).max(dock_w + GUTTER_W);
+                                            if r > l {
+                                                rt.FillRectangle(
+                                                    &D2D_RECT_F {
+                                                        left: l - 0.5,
+                                                        top: y + m.top + 1.0,
+                                                        right: r + 0.5,
+                                                        bottom: y + m.top + m.height - 1.0,
+                                                    },
+                                                    tbb,
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // 文本绘制
                 if let (Some(ref layout), Some(ref fg)) = (layout_opt, &b_fg) {
                     rt.DrawTextLayout(
@@ -2349,6 +2733,161 @@ impl EditorApp {
                 }
             }
             rt.PopAxisAlignedClip();
+            if !self.word_wrap {
+                self.max_line_px = max_w_seen + 80.0;
+            }
+
+            // 1.05 内置分屏 Markdown 实时渲染预览窗格
+            if pv_w > 0.0 {
+                let px0 = w - SCROLLBAR_W - mm_w - pv_w;
+                let px1 = w - SCROLLBAR_W - mm_w;
+                let pv_bg = if self.theme.dark {
+                    Rgb::from_hex("#1B1D21").unwrap()
+                } else {
+                    Rgb::from_hex("#FFFFFF").unwrap()
+                };
+                if let Some(ref pbg) = mk_brush(pv_bg) {
+                    rt.FillRectangle(&D2D_RECT_F { left: px0, top: ed_top, right: px1, bottom: ed_bottom }, pbg);
+                }
+                let hdr_h = 24.0;
+                if let Some(ref ch) = b_chrome {
+                    rt.FillRectangle(&D2D_RECT_F { left: px0, top: ed_top, right: px1, bottom: ed_top + hdr_h }, ch);
+                }
+                if let Some(ref fg) = b_fg {
+                    let hlbl = to_wide("实时预览 (Markdown)");
+                    rt.DrawText(&hlbl[..hlbl.len() - 1], &self.ui_fmt, &D2D_RECT_F { left: px0 + 10.0, top: ed_top + 4.0, right: px1 - 110.0, bottom: ed_top + hdr_h }, fg, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
+                    let actions = to_wide("外部  导出  ×");
+                    rt.DrawText(&actions[..actions.len() - 1], &self.ui_fmt, &D2D_RECT_F { left: px1 - 98.0, top: ed_top + 4.0, right: px1 - 8.0, bottom: ed_top + hdr_h }, fg, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
+                }
+                if let Some(ref bd) = b_border {
+                    rt.DrawLine(D2D_POINT_2F { x: px0, y: ed_top }, D2D_POINT_2F { x: px0, y: ed_bottom }, bd, 1.0, None);
+                    rt.DrawLine(D2D_POINT_2F { x: px0, y: ed_top + hdr_h }, D2D_POINT_2F { x: px1, y: ed_top + hdr_h }, bd, 1.0, None);
+                }
+                rt.PushAxisAlignedClip(&D2D_RECT_F { left: px0 + 1.0, top: ed_top + hdr_h + 1.0, right: px1, bottom: ed_bottom }, Default::default());
+                let code_bg_c = if self.theme.dark { Rgb::from_hex("#2D3139").unwrap() } else { Rgb::from_hex("#F3F4F6").unwrap() };
+                let accent_c = if self.theme.dark { Rgb::from_hex("#58A6FF").unwrap() } else { Rgb::from_hex("#2563EB").unwrap() };
+                let pv_text_w = (px1 - px0 - 32.0).max(80.0);
+                let mut py = ed_top + hdr_h + 14.0 - self.md_preview_scroll;
+                let mut in_code = false;
+                let lines_clone = self.tabs[self.active].lines.clone();
+                let mut i = 0usize;
+                while i < lines_clone.len() {
+                    let ln = &lines_clone[i];
+                    let tr = ln.trim_start();
+                    if tr.starts_with("```") || tr.starts_with("~~~") {
+                        in_code = !in_code;
+                        py += 6.0;
+                        i += 1;
+                        continue;
+                    }
+                    if in_code {
+                        if let Some(ref cb) = mk_brush(code_bg_c) {
+                            rt.FillRectangle(&D2D_RECT_F { left: px0 + 14.0, top: py, right: px1 - 14.0, bottom: py + 20.0 }, cb);
+                        }
+                        if let Some(ref fg) = b_fg {
+                            let wl = to_wide(ln);
+                            rt.DrawText(&wl[..wl.len() - 1], &self.code_fmt, &D2D_RECT_F { left: px0 + 20.0, top: py + 1.0, right: px1 - 20.0, bottom: py + 20.0 }, fg, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
+                        }
+                        py += 20.0;
+                        i += 1;
+                        continue;
+                    }
+                    if tr.is_empty() {
+                        py += 8.0;
+                        i += 1;
+                        continue;
+                    }
+                    if tr == "---" || tr == "***" || tr == "* * *" {
+                        if let Some(ref bd) = b_border {
+                            rt.DrawLine(D2D_POINT_2F { x: px0 + 16.0, y: py + 6.0 }, D2D_POINT_2F { x: px1 - 16.0, y: py + 6.0 }, bd, 1.0, None);
+                        }
+                        py += 14.0;
+                        i += 1;
+                        continue;
+                    }
+                    if tr.starts_with('#') {
+                        let lv = tr.chars().take_while(|&c| c == '#').count();
+                        if (1..=6).contains(&lv) && (tr.len() == lv || tr[lv..].starts_with(' ')) {
+                            let txt = tr[lv..].trim();
+                            let fmt = match lv {
+                                1 => &self.preview_h1_fmt,
+                                2 => &self.preview_h2_fmt,
+                                _ => &self.preview_h3_fmt,
+                            };
+                            let hh = match lv { 1 => 34.0, 2 => 28.0, _ => 24.0 };
+                            if let Some(ref fg) = b_fg {
+                                let wl = to_wide(txt);
+                                rt.DrawText(&wl[..wl.len() - 1], fmt, &D2D_RECT_F { left: px0 + 16.0, top: py, right: px1 - 16.0, bottom: py + hh }, fg, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
+                            }
+                            if lv <= 2 {
+                                if let Some(ref bd) = b_border {
+                                    rt.DrawLine(D2D_POINT_2F { x: px0 + 16.0, y: py + hh - 2.0 }, D2D_POINT_2F { x: px1 - 16.0, y: py + hh - 2.0 }, bd, 1.0, None);
+                                }
+                            }
+                            py += hh + 6.0;
+                            i += 1;
+                            continue;
+                        }
+                    }
+                    if tr.starts_with('|') {
+                        let cells = tools::split_md_cells(ln);
+                        if !tools::is_md_delim_row(ln) && !cells.is_empty() {
+                            let cw = (pv_text_w / cells.len() as f32).max(40.0);
+                            for (ci, c) in cells.iter().enumerate() {
+                                let cx0 = px0 + 16.0 + ci as f32 * cw;
+                                if let Some(ref bd) = b_border {
+                                    rt.DrawRectangle(&D2D_RECT_F { left: cx0, top: py, right: cx0 + cw, bottom: py + 24.0 }, bd, 1.0, None);
+                                }
+                                if let Some(ref fg) = b_fg {
+                                    let wl = to_wide(&c.trim().replace("**", "").replace('`', ""));
+                                    rt.DrawText(&wl[..wl.len() - 1], &self.preview_body_fmt, &D2D_RECT_F { left: cx0 + 6.0, top: py + 3.0, right: cx0 + cw - 4.0, bottom: py + 22.0 }, fg, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
+                                }
+                            }
+                            py += 24.0;
+                        }
+                        i += 1;
+                        continue;
+                    }
+                    if tr.starts_with('>') {
+                        if let Some(ref ab) = mk_brush(accent_c) {
+                            rt.FillRectangle(&D2D_RECT_F { left: px0 + 16.0, top: py + 2.0, right: px0 + 19.0, bottom: py + 20.0 }, ab);
+                        }
+                        if let Some(ref fg) = b_fg {
+                            let wl = to_wide(&tr.trim_start_matches('>').trim_start().replace("**", "").replace('`', ""));
+                            rt.DrawText(&wl[..wl.len() - 1], &self.preview_body_fmt, &D2D_RECT_F { left: px0 + 26.0, top: py, right: px1 - 16.0, bottom: py + 22.0 }, fg, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
+                        }
+                        py += 24.0;
+                        i += 1;
+                        continue;
+                    }
+                    let clean = ln.replace("**", "").replace('`', "");
+                    let display = if let Some(r) = clean.trim_start().strip_prefix("- [x] ") {
+                        format!("☑ {}", r)
+                    } else if let Some(r) = clean.trim_start().strip_prefix("- [ ] ") {
+                        format!("☐ {}", r)
+                    } else if let Some(r) = clean.trim_start().strip_prefix("- ") {
+                        format!("• {}", r)
+                    } else {
+                        clean
+                    };
+                    let wl16: Vec<u16> = display.encode_utf16().collect();
+                    let mut ph = 22.0f32;
+                    if let Ok(tl) = self.dwrite.CreateTextLayout(&wl16, &self.preview_body_fmt, pv_text_w, 400.0) {
+                        let mut m = Default::default();
+                        if tl.GetMetrics(&mut m).is_ok() {
+                            ph = (m.height + 6.0).max(22.0);
+                        }
+                        if py + ph >= ed_top && py <= ed_bottom {
+                            if let Some(ref fg) = b_fg {
+                                rt.DrawTextLayout(D2D_POINT_2F { x: px0 + 16.0, y: py }, &tl, fg, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                            }
+                        }
+                    }
+                    py += ph;
+                    i += 1;
+                }
+                rt.PopAxisAlignedClip();
+            }
 
             // 分屏副视口（水平上下 / 垂直左右分屏，独立滚动浏览同一文档）
             if self.split_mode != SplitMode::None && !self.show_start_page {
@@ -2403,53 +2942,140 @@ impl EditorApp {
                 }
             }
 
-            // 1.1 开始页绘制
+            // 1.1 开始页绘制（清爽左对齐图标 + 蓝字链接风格）
             self.start_page_rects.clear();
             if self.show_start_page {
-                if let Some(ref bg_b) = mk_brush(self.theme.bg) {
+                let sp_bg = if self.theme.dark {
+                    Rgb::from_hex("#1E1F22").unwrap()
+                } else {
+                    Rgb::from_hex("#F4F6F9").unwrap()
+                };
+                let link_col = if self.theme.dark {
+                    Rgb::from_hex("#58A6FF").unwrap()
+                } else {
+                    Rgb::from_hex("#0066CC").unwrap()
+                };
+                let hover_bg = if self.theme.dark {
+                    Rgb::from_hex("#2B3038").unwrap()
+                } else {
+                    Rgb::from_hex("#E3ECF7").unwrap()
+                };
+                if let Some(ref bg_b) = mk_brush(sp_bg) {
                     rt.FillRectangle(&D2D_RECT_F { left: dock_w, top: ed_top, right: w, bottom: ed_bottom }, bg_b);
                 }
-                let ox = dock_w + 48.0;
-                let mut oy = ed_top + 36.0;
+                let ox = dock_w + 56.0;
+                let mut oy = ed_top + 42.0;
                 if let Some(ref fg) = b_fg {
-                    let title = to_wide("MiniEdit 2.2.0 — 轻量原生代码编辑器");
-                    rt.DrawText(&title[..title.len() - 1], &self.code_fmt, &D2D_RECT_F { left: ox, top: oy, right: w - 40.0, bottom: oy + 28.0 }, fg, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
+                    let title = to_wide("开始");
+                    rt.DrawText(&title[..title.len() - 1], &self.start_title_fmt, &D2D_RECT_F { left: ox, top: oy, right: ox + 200.0, bottom: oy + 28.0 }, fg, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
                 }
-                oy += 36.0;
-                let cards: [(&str, usize); 5] = [
-                    ("新建空白文件", menu::ID_FILE_NEW),
-                    ("打开文件...", menu::ID_FILE_OPEN),
-                    ("打开文件夹...", menu::ID_FILE_OPEN_WORKSPACE),
-                    ("恢复上次会话", menu::ID_SESSION_RESTORE),
-                    ("切换深/浅主题", menu::ID_VIEW_TOGGLE_DARK),
+                oy += 38.0;
+                let main_links: [(&str, icons::IconKind, StartAction); 3] = [
+                    ("新建文件", icons::IconKind::New, StartAction::Cmd(menu::ID_FILE_NEW)),
+                    ("打开文件...", icons::IconKind::Open, StartAction::Cmd(menu::ID_FILE_OPEN)),
+                    ("打开文件夹...", icons::IconKind::OpenFolder, StartAction::Cmd(menu::ID_FILE_OPEN_WORKSPACE)),
                 ];
-                let mut cx = ox;
-                for (lbl, cmd) in cards {
-                    let cw = 116.0f32;
-                    let ch_h = 34.0f32;
-                    if let Some(ref ch) = b_chrome {
-                        rt.FillRectangle(&D2D_RECT_F { left: cx, top: oy, right: cx + cw, bottom: oy + ch_h }, ch);
+                let lb = mk_brush(link_col);
+                let hb = mk_brush(hover_bg);
+                for (lbl, ic, act) in main_links {
+                    let idx = self.start_page_rects.len();
+                    let row_w = 210.0;
+                    let row_h = 28.0;
+                    if self.hover_start_idx == Some(idx) {
+                        if let Some(ref hbr) = hb {
+                            rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: ox - 6.0, top: oy - 2.0, right: ox + row_w, bottom: oy + row_h - 2.0 }, radiusX: 4.0, radiusY: 4.0 }, hbr);
+                        }
                     }
-                    if let Some(ref bd) = b_border {
-                        rt.DrawRectangle(&D2D_RECT_F { left: cx, top: oy, right: cx + cw, bottom: oy + ch_h }, bd, 1.0, None);
-                    }
-                    if let Some(ref fg) = b_fg {
+                    icons::draw_icon(&self.d2d, &rt, ic, ox + 10.0, oy + 12.0, self.theme.dark, false);
+                    if let Some(ref br) = lb {
                         let wl = to_wide(lbl);
-                        rt.DrawText(&wl[..wl.len() - 1], &self.ui_fmt, &D2D_RECT_F { left: cx + 10.0, top: oy + 8.0, right: cx + cw - 6.0, bottom: oy + ch_h }, fg, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
+                        rt.DrawText(&wl[..wl.len() - 1], &self.ui_fmt, &D2D_RECT_F { left: ox + 28.0, top: oy + 4.0, right: ox + row_w, bottom: oy + row_h }, br, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
                     }
-                    self.start_page_rects.push((cx, oy, cx + cw, oy + ch_h, StartAction::Cmd(cmd)));
-                    cx += cw + 12.0;
+                    self.start_page_rects.push((ox - 6.0, oy - 2.0, ox + row_w, oy + row_h - 2.0, act));
+                    oy += 34.0;
                 }
-                oy += 58.0;
-                if let Some(ref fg) = b_fg {
-                    let rh = to_wide("最近的文件");
-                    rt.DrawText(&rh[..rh.len() - 1], &self.ui_fmt, &D2D_RECT_F { left: ox, top: oy, right: ox + 300.0, bottom: oy + 22.0 }, fg, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
-                    oy += 26.0;
-                    for p in self.app_state.recent.iter().take(10) {
-                        let wp = to_wide(p);
-                        rt.DrawText(&wp[..wp.len() - 1], &self.ui_fmt, &D2D_RECT_F { left: ox + 8.0, top: oy + 2.0, right: w - 48.0, bottom: oy + 22.0 }, fg, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
-                        self.start_page_rects.push((ox, oy, w - 48.0, oy + 22.0, StartAction::OpenPath(p.clone())));
-                        oy += 24.0;
+                oy += 6.0;
+                let sub_links: [(&str, StartAction); 9] = [
+                    ("设置", StartAction::Cmd(menu::ID_TOOLS_SETTINGS)),
+                    ("切换深色 / 浅色外观", StartAction::Cmd(menu::ID_VIEW_TOGGLE_DARK)),
+                    ("恢复上次会话", StartAction::Cmd(menu::ID_SESSION_RESTORE)),
+                    ("HTML", StartAction::NewTemplate("html.mac")),
+                    ("PHP", StartAction::NewTemplate("php.mac")),
+                    ("Java", StartAction::NewTemplate("java.mac")),
+                    ("Markdown", StartAction::NewTemplate("markdown.mac")),
+                    ("C/C++", StartAction::NewTemplate("cpp.mac")),
+                    ("JSON", StartAction::NewTemplate("json.mac")),
+                ];
+                for (lbl, act) in sub_links {
+                    let idx = self.start_page_rects.len();
+                    let row_w = 180.0;
+                    let row_h = 25.0;
+                    if self.hover_start_idx == Some(idx) {
+                        if let Some(ref hbr) = hb {
+                            rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: ox + 20.0, top: oy, right: ox + 20.0 + row_w, bottom: oy + row_h }, radiusX: 4.0, radiusY: 4.0 }, hbr);
+                        }
+                    }
+                    if let Some(ref br) = lb {
+                        let wl = to_wide(lbl);
+                        rt.DrawText(&wl[..wl.len() - 1], &self.ui_fmt, &D2D_RECT_F { left: ox + 28.0, top: oy + 4.0, right: ox + 20.0 + row_w, bottom: oy + row_h }, br, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
+                    }
+                    self.start_page_rects.push((ox + 20.0, oy, ox + 20.0 + row_w, oy + row_h, act));
+                    oy += 29.0;
+                }
+
+                // 右栏：最近的文件 & 收藏夹
+                if w - dock_w > 560.0 {
+                    let rx = dock_w + 350.0;
+                    let mut ry = ed_top + 42.0;
+                    if let Some(ref fg) = b_fg {
+                        let rh = to_wide("最近的文件");
+                        rt.DrawText(&rh[..rh.len() - 1], &self.start_title_fmt, &D2D_RECT_F { left: rx, top: ry, right: rx + 260.0, bottom: ry + 28.0 }, fg, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
+                    }
+                    ry += 38.0;
+                    if self.app_state.recent.is_empty() {
+                        if let Some(ref gf) = b_gutter_fg {
+                            let em = to_wide("（暂无最近打开的文件）");
+                            rt.DrawText(&em[..em.len() - 1], &self.ui_fmt, &D2D_RECT_F { left: rx, top: ry, right: w - 40.0, bottom: ry + 22.0 }, gf, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
+                        }
+                    } else {
+                        for p in self.app_state.recent.iter().take(10) {
+                            let idx = self.start_page_rects.len();
+                            let row_r = (w - 40.0).max(rx + 120.0);
+                            if self.hover_start_idx == Some(idx) {
+                                if let Some(ref hbr) = hb {
+                                    rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: rx - 6.0, top: ry - 1.0, right: row_r, bottom: ry + 23.0 }, radiusX: 4.0, radiusY: 4.0 }, hbr);
+                                }
+                            }
+                            if let Some(ref br) = lb {
+                                let wp = to_wide(p);
+                                rt.DrawText(&wp[..wp.len() - 1], &self.ui_fmt, &D2D_RECT_F { left: rx, top: ry + 2.0, right: row_r - 6.0, bottom: ry + 22.0 }, br, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
+                            }
+                            self.start_page_rects.push((rx - 6.0, ry - 1.0, row_r, ry + 23.0, StartAction::OpenPath(p.clone())));
+                            ry += 26.0;
+                        }
+                    }
+                    if !self.app_state.favorites.is_empty() {
+                        ry += 16.0;
+                        if let Some(ref fg) = b_fg {
+                            let fh = to_wide("收藏夹");
+                            rt.DrawText(&fh[..fh.len() - 1], &self.start_title_fmt, &D2D_RECT_F { left: rx, top: ry, right: rx + 260.0, bottom: ry + 28.0 }, fg, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
+                        }
+                        ry += 34.0;
+                        for f in self.app_state.favorites.iter().take(6) {
+                            let idx = self.start_page_rects.len();
+                            let row_r = (w - 40.0).max(rx + 120.0);
+                            if self.hover_start_idx == Some(idx) {
+                                if let Some(ref hbr) = hb {
+                                    rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: rx - 6.0, top: ry - 1.0, right: row_r, bottom: ry + 23.0 }, radiusX: 4.0, radiusY: 4.0 }, hbr);
+                                }
+                            }
+                            if let Some(ref br) = lb {
+                                let wf = to_wide(f);
+                                rt.DrawText(&wf[..wf.len() - 1], &self.ui_fmt, &D2D_RECT_F { left: rx, top: ry + 2.0, right: row_r - 6.0, bottom: ry + 22.0 }, br, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
+                            }
+                            self.start_page_rects.push((rx - 6.0, ry - 1.0, row_r, ry + 23.0, StartAction::OpenPath(f.clone())));
+                            ry += 26.0;
+                        }
                     }
                 }
             }
@@ -2495,7 +3121,7 @@ impl EditorApp {
                 }
             }
 
-            // 1.3 横向列标尺 (Ruler)
+            // 1.3 横向列标尺 (Ruler) — 精致小号字与柔和刻度
             if rl_h > 0.0 {
                 let ry = ed_top - rl_h;
                 if let Some(ref rb) = mk_brush(self.theme.ruler_bg) {
@@ -2505,7 +3131,7 @@ impl EditorApp {
                     rt.DrawLine(D2D_POINT_2F { x: dock_w, y: ed_top - 0.5 }, D2D_POINT_2F { x: w, y: ed_top - 0.5 }, bd, 1.0, None);
                 }
                 if let Some(ref rf) = mk_brush(self.theme.ruler_fg) {
-                    let cw = (14.0 + self.zoom as f32).max(9.0) * 0.55;
+                    let cw = (14.5 + self.zoom as f32).max(9.0) * 0.55;
                     let max_cols = (((editor_right - dock_w - GUTTER_W) / cw) as usize).min(240);
                     for col in 0..=max_cols {
                         let rx = dock_w + GUTTER_W + 6.0 + col as f32 * cw - scroll_x;
@@ -2513,48 +3139,85 @@ impl EditorApp {
                             continue;
                         }
                         if col % 10 == 0 {
-                            rt.DrawLine(D2D_POINT_2F { x: rx, y: ed_top - 10.0 }, D2D_POINT_2F { x: rx, y: ed_top }, rf, 1.0, None);
-                            let lbl = to_wide(&col.to_string());
-                            rt.DrawText(&lbl[..lbl.len() - 1], &self.ui_fmt, &D2D_RECT_F { left: rx + 2.0, top: ry + 1.0, right: rx + 30.0, bottom: ed_top - 2.0 }, rf, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
-                        } else if col % 5 == 0 {
                             rt.DrawLine(D2D_POINT_2F { x: rx, y: ed_top - 6.0 }, D2D_POINT_2F { x: rx, y: ed_top }, rf, 1.0, None);
+                            let lbl = to_wide(&col.to_string());
+                            rt.DrawText(&lbl[..lbl.len() - 1], &self.ruler_fmt, &D2D_RECT_F { left: rx + 2.0, top: ry + 2.0, right: rx + 28.0, bottom: ed_top - 4.0 }, rf, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
+                        } else if col % 5 == 0 {
+                            rt.DrawLine(D2D_POINT_2F { x: rx, y: ed_top - 3.5 }, D2D_POINT_2F { x: rx, y: ed_top }, rf, 1.0, None);
                         }
                     }
                     let cur_rx = dock_w + GUTTER_W + 6.0 + caret.col as f32 * cw - scroll_x;
                     if cur_rx >= dock_w + GUTTER_W && cur_rx <= editor_right {
-                        if let Some(ref cb) = mk_brush(self.theme.url_fg) {
-                            rt.DrawLine(D2D_POINT_2F { x: cur_rx, y: ry }, D2D_POINT_2F { x: cur_rx, y: ed_top }, cb, 2.0, None);
+                        let acc = if self.theme.dark { Rgb::from_hex("#58A6FF").unwrap() } else { Rgb::from_hex("#0078D4").unwrap() };
+                        if let Some(ref cb) = mk_brush(acc) {
+                            rt.FillRectangle(&D2D_RECT_F { left: cur_rx - 2.0, top: ed_top - 4.0, right: cur_rx + 2.0, bottom: ed_top }, cb);
                         }
                     }
                 }
             }
 
-            // 1.2 右侧垂直滚动条（独立于停靠侧栏，始终可见）
+            // 1.2 右侧原生风格垂直滚动条（带上下箭头按钮）
+            let sb_track_c = if self.theme.dark { Rgb::from_hex("#23252A").unwrap() } else { Rgb::from_hex("#F1F3F5").unwrap() };
+            let sb_thumb_c = if self.theme.dark { Rgb::from_hex("#5A5E66").unwrap() } else { Rgb::from_hex("#C1C6CE").unwrap() };
             if let Some((sb_x, sb_top, thumb_y, thumb_h, _)) = self.vscroll_thumb_rect() {
-                if let Some(ref ch) = b_chrome {
-                    rt.FillRectangle(
-                        &D2D_RECT_F { left: sb_x, top: sb_top, right: w, bottom: ed_bottom },
-                        ch,
-                    );
+                if let Some(ref tb) = mk_brush(sb_track_c) {
+                    rt.FillRectangle(&D2D_RECT_F { left: sb_x, top: sb_top, right: w, bottom: ed_bottom }, tb);
                 }
                 if let Some(ref bd) = b_border {
                     rt.DrawLine(D2D_POINT_2F { x: sb_x, y: sb_top }, D2D_POINT_2F { x: sb_x, y: ed_bottom }, bd, 1.0, None);
                 }
-                let thumb_color = if self.theme.dark {
-                    Rgb { r: 0.45, g: 0.46, b: 0.49, a: 0.75 }
-                } else {
-                    Rgb { r: 0.62, g: 0.64, b: 0.68, a: 0.75 }
-                };
-                if let Some(ref tb) = mk_brush(thumb_color) {
-                    rt.FillRectangle(
-                        &D2D_RECT_F {
-                            left: sb_x + 2.5,
-                            top: thumb_y + 1.0,
-                            right: w - 2.5,
-                            bottom: thumb_y + thumb_h - 1.0,
+                if let Some(ref gf) = b_gutter_fg {
+                    let up = to_wide("▴");
+                    let dn = to_wide("▾");
+                    rt.DrawText(&up[..up.len() - 1], &self.ruler_fmt, &D2D_RECT_F { left: sb_x + 3.5, top: sb_top + 1.0, right: w, bottom: sb_top + SB_BTN_H }, gf, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
+                    rt.DrawText(&dn[..dn.len() - 1], &self.ruler_fmt, &D2D_RECT_F { left: sb_x + 3.5, top: ed_bottom - SB_BTN_H, right: w, bottom: ed_bottom }, gf, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
+                }
+                if let Some(ref tb) = mk_brush(sb_thumb_c) {
+                    rt.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: sb_x + 3.0,
+                                top: thumb_y + 1.0,
+                                right: w - 3.0,
+                                bottom: thumb_y + thumb_h - 1.0,
+                            },
+                            radiusX: 3.0,
+                            radiusY: 3.0,
                         },
                         tb,
                     );
+                }
+            }
+
+            // 1.25 底部水平滚动条（关闭自动换行时显示）
+            if let Some((hs_x, hs_y, h_thumb_x, h_thumb_w, _)) = self.hscroll_thumb_rect() {
+                let hs_right = w - SCROLLBAR_W - mm_w - pv_w;
+                if let Some(ref tb) = mk_brush(sb_track_c) {
+                    rt.FillRectangle(&D2D_RECT_F { left: dock_w, top: hs_y, right: w, bottom: hs_y + hs_h }, tb);
+                }
+                if let Some(ref bd) = b_border {
+                    rt.DrawLine(D2D_POINT_2F { x: dock_w, y: hs_y + 0.5 }, D2D_POINT_2F { x: w, y: hs_y + 0.5 }, bd, 1.0, None);
+                }
+                if let Some(ref tb) = mk_brush(sb_thumb_c) {
+                    rt.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: h_thumb_x.max(hs_x + SB_BTN_H),
+                                top: hs_y + 3.0,
+                                right: (h_thumb_x + h_thumb_w).min(hs_right - SB_BTN_H),
+                                bottom: hs_y + hs_h - 3.0,
+                            },
+                            radiusX: 3.0,
+                            radiusY: 3.0,
+                        },
+                        tb,
+                    );
+                }
+                if let Some(ref gf) = b_gutter_fg {
+                    let la = to_wide("‹");
+                    let ra = to_wide("›");
+                    rt.DrawText(&la[..la.len() - 1], &self.ruler_fmt, &D2D_RECT_F { left: hs_x + 4.0, top: hs_y, right: hs_x + SB_BTN_H, bottom: hs_y + hs_h }, gf, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
+                    rt.DrawText(&ra[..ra.len() - 1], &self.ruler_fmt, &D2D_RECT_F { left: hs_right - SB_BTN_H + 4.0, top: hs_y, right: hs_right, bottom: hs_y + hs_h }, gf, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
                 }
             }
 
@@ -2746,12 +3409,13 @@ impl EditorApp {
                 }
             }
 
-            // 1.9 主工具条绘制
+            // 1.9 主工具条绘制（纯 Direct2D 多色矢量图标 + 下拉箭头）
             self.toolbar_rects.clear();
             self.toolbar_seps.clear();
             if tb_h > 0.0 {
-                if let Some(ref ch) = b_chrome {
-                    rt.FillRectangle(&D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: tb_h }, ch);
+                let tb_bg = if self.theme.dark { Rgb::from_hex("#252526").unwrap() } else { Rgb::from_hex("#FFFFFF").unwrap() };
+                if let Some(ref tbg) = mk_brush(tb_bg) {
+                    rt.FillRectangle(&D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: tb_h }, tbg);
                 }
                 let (rects, seps) = toolbar::layout_toolbar(w);
                 if let Some(ref bd) = b_border {
@@ -2760,6 +3424,10 @@ impl EditorApp {
                     }
                     rt.DrawLine(D2D_POINT_2F { x: 0.0, y: tb_h - 0.5 }, D2D_POINT_2F { x: w, y: tb_h - 0.5 }, bd, 1.0, None);
                 }
+                let hover_fill = if self.theme.dark { Rgb::from_hex("#354152").unwrap() } else { Rgb::from_hex("#DCEBFF").unwrap() };
+                let hover_edge = if self.theme.dark { Rgb::from_hex("#58A6FF").unwrap() } else { Rgb::from_hex("#8AB8F0").unwrap() };
+                let active_fill = if self.theme.dark { Rgb::from_hex("#2E3B4E").unwrap() } else { Rgb::from_hex("#E5F0FD").unwrap() };
+                let active_edge = if self.theme.dark { Rgb::from_hex("#4B8AD6").unwrap() } else { Rgb::from_hex("#9BC2F1").unwrap() };
                 for r in &rects {
                     let hovered = self.hover_tool_id == Some(r.id);
                     let active = (r.id == menu::ID_VIEW_WORD_WRAP && self.word_wrap)
@@ -2771,105 +3439,191 @@ impl EditorApp {
                         || (r.id == menu::ID_VIEW_STARTPAGE && self.show_start_page)
                         || (r.id == menu::ID_MACRO_RECORD && self.macro_rec.recording);
                     if hovered || active {
-                        let fill_c = if r.id == menu::ID_MACRO_RECORD && self.macro_rec.recording {
-                            Rgb { r: 0.85, g: 0.22, b: 0.22, a: 0.35 }
+                        let (fc, ec) = if r.id == menu::ID_MACRO_RECORD && self.macro_rec.recording {
+                            (Rgb { r: 0.90, g: 0.25, b: 0.25, a: 0.22 }, Rgb { r: 0.85, g: 0.22, b: 0.22, a: 0.65 })
                         } else if hovered {
-                            self.theme.sel_bg.with_alpha(0.55)
+                            (hover_fill, hover_edge)
                         } else {
-                            self.theme.sel_bg.with_alpha(0.28)
+                            (active_fill, active_edge)
                         };
-                        if let Some(ref fb) = mk_brush(fill_c) {
-                            rt.FillRectangle(&D2D_RECT_F { left: r.x0, top: 3.0, right: r.x1, bottom: tb_h - 3.0 }, fb);
+                        let rr = D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F { left: r.x0, top: 3.0, right: r.x1, bottom: tb_h - 3.0 },
+                            radiusX: 3.0,
+                            radiusY: 3.0,
+                        };
+                        if let Some(ref fb) = mk_brush(fc) {
+                            rt.FillRoundedRectangle(&rr, fb);
                         }
-                        if let Some(ref bd) = b_border {
-                            rt.DrawRectangle(&D2D_RECT_F { left: r.x0, top: 3.0, right: r.x1, bottom: tb_h - 3.0 }, bd, 1.0, None);
+                        if let Some(ref eb) = mk_brush(ec) {
+                            rt.DrawRoundedRectangle(&rr, eb, 1.0, None);
                         }
                     }
-                    if let Some(ref fg) = b_fg {
-                        let wi = to_wide(r.icon);
-                        let pad = if r.icon.len() >= 3 && r.icon.is_ascii() { 4.0 } else { 6.5 };
-                        rt.DrawText(&wi[..wi.len() - 1], &self.ui_fmt, &D2D_RECT_F { left: r.x0 + pad, top: 6.0, right: r.x1 - 1.0, bottom: tb_h - 3.0 }, fg, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
+                    let icx = if r.has_dropdown { r.x0 + 13.0 } else { (r.x0 + r.x1) * 0.5 };
+                    icons::draw_icon(&self.d2d, &rt, r.icon, icx, tb_h * 0.5, self.theme.dark, active);
+                    if r.has_dropdown {
+                        icons::draw_dropdown_caret(&self.d2d, &rt, r.x1 - 5.5, tb_h * 0.5 + 0.5, self.theme.dark);
                     }
                 }
                 self.toolbar_rects = rects;
                 self.toolbar_seps = seps;
             }
 
-            // 2. 顶部标签栏
+            // 1.95 Markdown 专属第二行格式工具栏
+            self.md_toolbar_rects.clear();
+            if md_tb_h > 0.0 {
+                let md_top = tb_h;
+                let md_bg = if self.theme.dark { Rgb::from_hex("#2A2B2F").unwrap() } else { Rgb::from_hex("#FAFBFD").unwrap() };
+                if let Some(ref mb) = mk_brush(md_bg) {
+                    rt.FillRectangle(&D2D_RECT_F { left: 0.0, top: md_top, right: w, bottom: md_top + md_tb_h }, mb);
+                }
+                let (mrects, mseps) = toolbar::layout_md_toolbar(w);
+                if let Some(ref bd) = b_border {
+                    for sx in &mseps {
+                        rt.DrawLine(D2D_POINT_2F { x: *sx, y: md_top + 5.0 }, D2D_POINT_2F { x: *sx, y: md_top + md_tb_h - 5.0 }, bd, 1.0, None);
+                    }
+                    rt.DrawLine(D2D_POINT_2F { x: 0.0, y: md_top + md_tb_h - 0.5 }, D2D_POINT_2F { x: w, y: md_top + md_tb_h - 0.5 }, bd, 1.0, None);
+                }
+                let h_col = if self.theme.dark { Rgb::from_hex("#7AA2F7").unwrap() } else { Rgb::from_hex("#254A8A").unwrap() };
+                let hover_fill = if self.theme.dark { Rgb::from_hex("#354152").unwrap() } else { Rgb::from_hex("#DCEBFF").unwrap() };
+                let hover_edge = if self.theme.dark { Rgb::from_hex("#58A6FF").unwrap() } else { Rgb::from_hex("#8AB8F0").unwrap() };
+                let pill_bg = if self.theme.dark { Rgb::from_hex("#525866").unwrap() } else { Rgb::from_hex("#374151").unwrap() };
+                for mr in &mrects {
+                    let hovered = self.hover_md_tool_id == Some(mr.id);
+                    let active = mr.id == menu::ID_MD_PREVIEW_PANE && self.md_preview_visible;
+                    if hovered || active {
+                        let rr = D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F { left: mr.x0, top: md_top + 2.0, right: mr.x1, bottom: md_top + md_tb_h - 2.0 },
+                            radiusX: 3.0,
+                            radiusY: 3.0,
+                        };
+                        if let Some(ref fb) = mk_brush(hover_fill) {
+                            rt.FillRoundedRectangle(&rr, fb);
+                        }
+                        if let Some(ref eb) = mk_brush(hover_edge) {
+                            rt.DrawRoundedRectangle(&rr, eb, 1.0, None);
+                        }
+                    }
+                    let rc = D2D_RECT_F { left: mr.x0, top: md_top + 4.0, right: mr.x1, bottom: md_top + md_tb_h - 2.0 };
+                    match mr.glyph {
+                        toolbar::MdToolGlyph::Bold => {
+                            if let Some(ref fg) = b_fg {
+                                let wch = to_wide("B");
+                                rt.DrawText(&wch[..wch.len() - 1], &self.md_bold_fmt, &rc, fg, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
+                            }
+                        }
+                        toolbar::MdToolGlyph::Italic => {
+                            if let Some(ref fg) = b_fg {
+                                let wch = to_wide("I");
+                                rt.DrawText(&wch[..wch.len() - 1], &self.md_italic_fmt, &rc, fg, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
+                            }
+                        }
+                        toolbar::MdToolGlyph::Underline => {
+                            if let Some(ref fg) = b_fg {
+                                let wch = to_wide("U");
+                                rt.DrawText(&wch[..wch.len() - 1], &self.md_bold_fmt, &rc, fg, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
+                                let cx = (mr.x0 + mr.x1) * 0.5;
+                                rt.DrawLine(D2D_POINT_2F { x: cx - 5.0, y: md_top + 19.5 }, D2D_POINT_2F { x: cx + 5.0, y: md_top + 19.5 }, fg, 1.1, None);
+                            }
+                        }
+                        toolbar::MdToolGlyph::H(lv) => {
+                            if let Some(ref hc) = mk_brush(h_col) {
+                                let s = format!("H{}", lv);
+                                let wch = to_wide(&s);
+                                rt.DrawText(&wch[..wch.len() - 1], &self.md_badge_fmt, &D2D_RECT_F { top: md_top + 5.5, ..rc }, hc, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
+                            }
+                        }
+                        toolbar::MdToolGlyph::Toc => {
+                            if let Some(ref pb) = mk_brush(pill_bg) {
+                                rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: mr.x0 + 2.0, top: md_top + 5.0, right: mr.x1 - 2.0, bottom: md_top + md_tb_h - 5.0 }, radiusX: 3.0, radiusY: 3.0 }, pb);
+                            }
+                            if let Some(ref wb) = mk_brush(Rgb::from_hex("#FFFFFF").unwrap()) {
+                                let wch = to_wide("TOC");
+                                rt.DrawText(&wch[..wch.len() - 1], &self.ruler_fmt, &D2D_RECT_F { left: mr.x0 + 5.0, top: md_top + 6.5, right: mr.x1 - 2.0, bottom: md_top + md_tb_h - 4.0 }, wb, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
+                            }
+                        }
+                        toolbar::MdToolGlyph::Icon(ic) => {
+                            icons::draw_icon(&self.d2d, &rt, ic, (mr.x0 + mr.x1) * 0.5, md_top + md_tb_h * 0.5, self.theme.dark, active);
+                        }
+                    }
+                }
+                self.md_toolbar_rects = mrects;
+            }
+
+            // 2. 顶部标签栏（多文件或手动关闭自动隐藏时显示）
             self.tab_rects.clear();
+            let tab_top = tb_h + md_tb_h;
             if tab_h > 0.0 {
                 if let Some(ref ch) = b_chrome {
                     rt.FillRectangle(
-                        &D2D_RECT_F { left: 0.0, top: tb_h, right: w, bottom: tb_h + tab_h },
+                        &D2D_RECT_F { left: 0.0, top: tab_top, right: w, bottom: tab_top + tab_h },
                         ch,
                     );
                 }
+                let accent = if self.theme.dark { Rgb::from_hex("#3794FF").unwrap() } else { Rgb::from_hex("#0078D4").unwrap() };
+                let muted_fg = if self.theme.dark { Rgb::from_hex("#9DA5B4").unwrap() } else { Rgb::from_hex("#555D6B").unwrap() };
                 let mut tx = 4.0f32;
                 for (idx, t) in self.tabs.iter().enumerate() {
-                    let title_txt = format!("{}{}", if t.dirty { "● " } else { "" }, t.title);
-                    let title_w16: Vec<u16> = title_txt.encode_utf16().collect();
-                    let mut text_w = title_txt.chars().count() as f32 * 8.0;
+                    let is_active = idx == self.active;
+                    let title_w16: Vec<u16> = t.title.encode_utf16().collect();
+                    let mut text_w = t.title.chars().count() as f32 * 8.0;
                     if let Ok(tl) = self.dwrite.CreateTextLayout(&title_w16, &self.ui_fmt, 400.0, tab_h) {
                         let mut tm = Default::default();
                         if tl.GetMetrics(&mut tm).is_ok() {
                             text_w = tm.widthIncludingTrailingWhitespace;
                         }
                     }
-                    let tw = (text_w + 40.0).clamp(84.0, 210.0);
-                    if idx == self.active {
+                    let dot_pad = if t.dirty { 12.0 } else { 0.0 };
+                    let tw = (text_w + 38.0 + dot_pad).clamp(84.0, 210.0);
+                    if is_active {
                         if let Some(ref ta) = b_tab_active {
                             rt.FillRectangle(
-                                &D2D_RECT_F { left: tx, top: tb_h + 2.0, right: tx + tw, bottom: tb_h + tab_h },
+                                &D2D_RECT_F { left: tx, top: tab_top + 2.0, right: tx + tw, bottom: tab_top + tab_h + 1.0 },
                                 ta,
                             );
                         }
+                        if let Some(ref ab) = mk_brush(accent) {
+                            rt.FillRectangle(
+                                &D2D_RECT_F { left: tx, top: tab_top + 1.0, right: tx + tw, bottom: tab_top + 3.0 },
+                                ab,
+                            );
+                        }
                     }
-                    if let Some(ref fg) = b_fg {
-                        let lw = to_wide(&title_txt);
+                    if t.dirty {
+                        if let Some(ref db) = mk_brush(accent) {
+                            rt.FillEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x: tx + 11.0, y: tab_top + tab_h * 0.5 + 0.5 }, radiusX: 2.8, radiusY: 2.8 }, db);
+                        }
+                    }
+                    let label_brush = if is_active { b_fg.clone() } else { mk_brush(muted_fg) };
+                    if let Some(ref fg) = label_brush {
+                        let lw = to_wide(&t.title);
                         rt.DrawText(
                             &lw[..lw.len() - 1],
                             &self.ui_fmt,
-                            &D2D_RECT_F { left: tx + 10.0, top: tb_h + 6.0, right: tx + tw - 24.0, bottom: tb_h + tab_h - 2.0 },
+                            &D2D_RECT_F { left: tx + 10.0 + dot_pad, top: tab_top + 6.0, right: tx + tw - 22.0, bottom: tab_top + tab_h - 2.0 },
                             fg,
                             D2D1_DRAW_TEXT_OPTIONS_CLIP,
                             Default::default(),
                         );
-                        let xw = to_wide("×");
-                        rt.DrawText(
-                            &xw[..xw.len() - 1],
-                            &self.ui_fmt,
-                            &D2D_RECT_F { left: tx + tw - 18.0, top: tb_h + 5.5, right: tx + tw - 4.0, bottom: tb_h + tab_h - 2.0 },
-                            fg,
-                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                            Default::default(),
-                        );
+                        let xcx = tx + tw - 12.0;
+                        let xcy = tab_top + tab_h * 0.5 + 0.5;
+                        rt.DrawLine(D2D_POINT_2F { x: xcx - 3.2, y: xcy - 3.2 }, D2D_POINT_2F { x: xcx + 3.2, y: xcy + 3.2 }, fg, 1.1, None);
+                        rt.DrawLine(D2D_POINT_2F { x: xcx + 3.2, y: xcy - 3.2 }, D2D_POINT_2F { x: xcx - 3.2, y: xcy + 3.2 }, fg, 1.1, None);
                     }
                     if let Some(ref bd) = b_border {
-                        rt.DrawLine(
-                            D2D_POINT_2F { x: tx + tw, y: tb_h + 5.0 },
-                            D2D_POINT_2F { x: tx + tw, y: tb_h + tab_h - 5.0 },
-                            bd,
-                            1.0,
-                            None,
-                        );
+                        rt.DrawLine(D2D_POINT_2F { x: tx + tw, y: tab_top + 5.0 }, D2D_POINT_2F { x: tx + tw, y: tab_top + tab_h - 4.0 }, bd, 1.0, None);
                     }
                     self.tab_rects.push((tx, tx + tw, idx));
                     tx += tw + 2.0;
                 }
                 self.plus_rect = (tx + 2.0, tx + 28.0);
-                if let Some(ref fg) = b_fg {
-                    let pw = to_wide("+");
-                    rt.DrawText(
-                        &pw[..pw.len() - 1],
-                        &self.ui_fmt,
-                        &D2D_RECT_F { left: tx + 9.0, top: tb_h + 5.0, right: tx + 28.0, bottom: tb_h + tab_h - 2.0 },
-                        fg,
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        Default::default(),
-                    );
+                if let Some(ref fg) = mk_brush(muted_fg) {
+                    let pcx = tx + 14.0;
+                    let pcy = tab_top + tab_h * 0.5 + 0.5;
+                    rt.DrawLine(D2D_POINT_2F { x: pcx - 4.5, y: pcy }, D2D_POINT_2F { x: pcx + 4.5, y: pcy }, fg, 1.25, None);
+                    rt.DrawLine(D2D_POINT_2F { x: pcx, y: pcy - 4.5 }, D2D_POINT_2F { x: pcx, y: pcy + 4.5 }, fg, 1.25, None);
                 }
                 if let Some(ref bd) = b_border {
-                    rt.DrawLine(D2D_POINT_2F { x: 0.0, y: tb_h + tab_h }, D2D_POINT_2F { x: w, y: tb_h + tab_h }, bd, 1.0, None);
+                    rt.DrawLine(D2D_POINT_2F { x: 0.0, y: tab_top + tab_h - 0.5 }, D2D_POINT_2F { x: w, y: tab_top + tab_h - 0.5 }, bd, 1.0, None);
                 }
             }
 
@@ -2877,7 +3631,7 @@ impl EditorApp {
             if self.find.visible {
                 if let Some(ref ch) = b_chrome {
                     rt.FillRectangle(
-                        &D2D_RECT_F { left: 0.0, top: tb_h + tab_h, right: w, bottom: tb_h + tab_h + FIND_BAR_H },
+                        &D2D_RECT_F { left: 0.0, top: tb_h + md_tb_h + tab_h, right: w, bottom: tb_h + md_tb_h + tab_h + FIND_BAR_H },
                         ch,
                     );
                 }
@@ -3092,6 +3846,15 @@ impl EditorApp {
                 self.app_state.save();
                 self.redraw();
             }
+            menu::ID_VIEW_HIDE_SINGLE_TAB => {
+                self.hide_single_tab = !self.hide_single_tab;
+                self.app_state.hide_single_tab = self.hide_single_tab;
+                self.app_state.save();
+                self.layout_find_bar();
+                self.redraw();
+            }
+            menu::ID_FILE_PRINT => self.open_print_preview(),
+            menu::ID_TOOLS_SETTINGS => self.open_settings_dialog(),
             menu::ID_VIEW_STARTPAGE => {
                 self.show_start_page = !self.show_start_page;
                 self.redraw();
@@ -3829,11 +4592,19 @@ impl EditorApp {
                 self.update_title();
                 self.redraw();
             }
-            menu::ID_MD_HEADING_1 | menu::ID_MD_HEADING_2 | menu::ID_MD_HEADING_3 => {
+            menu::ID_MD_HEADING_1
+            | menu::ID_MD_HEADING_2
+            | menu::ID_MD_HEADING_3
+            | menu::ID_MD_HEADING_4
+            | menu::ID_MD_HEADING_5
+            | menu::ID_MD_HEADING_6 => {
                 let lv = match id {
                     menu::ID_MD_HEADING_1 => 1,
                     menu::ID_MD_HEADING_2 => 2,
-                    _ => 3,
+                    menu::ID_MD_HEADING_3 => 3,
+                    menu::ID_MD_HEADING_4 => 4,
+                    menu::ID_MD_HEADING_5 => 5,
+                    _ => 6,
                 };
                 let l = self.doc().caret.line;
                 let updated = tools::markdown_set_heading(&self.doc().lines[l], lv);
@@ -3845,6 +4616,90 @@ impl EditorApp {
                 self.update_title();
                 self.redraw();
             }
+            menu::ID_MD_BOLD => self.md_wrap_selection("**", "**", "粗体文本"),
+            menu::ID_MD_ITALIC => self.md_wrap_selection("*", "*", "斜体文本"),
+            menu::ID_MD_UNDERLINE => self.md_wrap_selection("<u>", "</u>", "下划线文本"),
+            menu::ID_MD_LINK => self.md_wrap_selection("[", "](https://example.com)", "链接文字"),
+            menu::ID_MD_IMAGE => self.md_wrap_selection("![", "](image.png)", "图片说明"),
+            menu::ID_MD_HR => {
+                self.doc_mut().insert_str("\n---\n", now, true);
+                self.update_title();
+                self.redraw();
+            }
+            menu::ID_MD_CODE => {
+                let sel = self.doc().selected_text();
+                if sel.contains('\n') {
+                    let rep = format!("```\n{}\n```", sel);
+                    self.doc_mut().insert_str(&rep, now, true);
+                } else {
+                    let body = if sel.is_empty() { "code" } else { &sel };
+                    let rep = format!("`{}`", body);
+                    self.doc_mut().insert_str(&rep, now, true);
+                }
+                self.update_title();
+                self.redraw();
+            }
+            menu::ID_MD_UL => {
+                let (s, e) = self.doc().selection_range();
+                let (l0, l1) = (s.line, e.line);
+                let block = self.doc().lines[l0..=l1].join("\n");
+                let updated = tools::markdown_toggle_prefix_lines(&block, "- ");
+                let end_col = self.doc().lines[l1].chars().count();
+                let d = self.doc_mut();
+                d.anchor = Pos { line: l0, col: 0 };
+                d.caret = Pos { line: l1, col: end_col };
+                d.insert_str(&updated, now, true);
+                self.update_title();
+                self.redraw();
+            }
+            menu::ID_MD_OL => {
+                let (s, e) = self.doc().selection_range();
+                let (l0, l1) = (s.line, e.line);
+                let block = self.doc().lines[l0..=l1].join("\n");
+                let updated = tools::markdown_toggle_ordered_lines(&block);
+                let end_col = self.doc().lines[l1].chars().count();
+                let d = self.doc_mut();
+                d.anchor = Pos { line: l0, col: 0 };
+                d.caret = Pos { line: l1, col: end_col };
+                d.insert_str(&updated, now, true);
+                self.update_title();
+                self.redraw();
+            }
+            menu::ID_MD_TASK_DONE => {
+                let (s, e) = self.doc().selection_range();
+                let lines = tools::markdown_toggle_task_done_lines(&self.doc().lines, s.line, e.line);
+                let text = lines.join("\n");
+                self.doc_mut().select_all();
+                self.doc_mut().insert_str(&text, now, true);
+                self.doc_mut().move_caret(s, false);
+                self.update_title();
+                self.redraw();
+            }
+            menu::ID_MD_QUOTE => {
+                let (s, e) = self.doc().selection_range();
+                let (l0, l1) = (s.line, e.line);
+                let block = self.doc().lines[l0..=l1].join("\n");
+                let updated = tools::markdown_toggle_prefix_lines(&block, "> ");
+                let end_col = self.doc().lines[l1].chars().count();
+                let d = self.doc_mut();
+                d.anchor = Pos { line: l0, col: 0 };
+                d.caret = Pos { line: l1, col: end_col };
+                d.insert_str(&updated, now, true);
+                self.update_title();
+                self.redraw();
+            }
+            menu::ID_MD_TOC => {
+                let toc = tools::markdown_generate_toc(&self.doc().lines);
+                self.doc_mut().insert_str(&format!("{}\n\n", toc), now, true);
+                self.update_title();
+                self.redraw();
+            }
+            menu::ID_MD_PREVIEW_PANE => {
+                self.md_preview_visible = !self.md_preview_visible;
+                self.md_preview_scroll = 0.0;
+                self.redraw();
+            }
+            menu::ID_MD_EXPORT_HTML => self.export_markdown_html(),
             menu::ID_GIT_REFRESH => {
                 self.refresh_git();
                 self.redraw();
@@ -4079,9 +4934,9 @@ impl EditorApp {
                 rfd::MessageDialog::new()
                     .set_title("关于 MiniEdit")
                     .set_description(
-                        "MiniEdit 2.2.0（原生 Win32 + DirectWrite 版）\n\n\
+                        "MiniEdit 2.2.1（原生 Win32 + DirectWrite 版）\n\n\
                          轻量级独立桌面代码编辑器，直接解释 syntax/*.mac 与 theme/*.ini 规则文件。\n\
-                         支持工具条、标尺、代码缩略图、分屏视图、Git 面板与冲突解决、宏录制、8 色标记、自动补全与 JSON/Markdown 工具。",
+                         支持原生多色矢量图标主工具条、Markdown 专属格式工具栏与内置分屏实时预览、标题/代码折叠、双滚动条、设置弹窗、Git 面板与冲突解决、宏录制、8 色标记、列块编辑与 HTML/打印导出。",
                     )
                     .show();
             }
@@ -4394,12 +5249,22 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     let x = pt.x as f32 / scale;
                     let y = pt.y as f32 / scale;
                     let ed_top = app.editor_top();
-                    let sb_h = if app.focus_mode { 0.0 } else { STATUS_BAR_H };
-                    let ed_bottom = (app.client_dip().3 - sb_h - app.panel_height()).max(ed_top);
-                    if x >= app.dock_width() + GUTTER_W && x < app.client_dip().2 - SCROLLBAR_W && y >= ed_top && y < ed_bottom {
+                    let sb_h = app.statusbar_height();
+                    let (_, _, win_w, win_h) = app.client_dip();
+                    let ed_bottom = (win_h - sb_h - app.panel_height() - app.hscroll_height()).max(ed_top);
+                    let ed_right = (win_w - SCROLLBAR_W - app.minimap_width() - app.md_preview_width()).max(app.dock_width() + GUTTER_W);
+                    if app.show_start_page && y >= ed_top && y < ed_bottom {
+                        let on_link = app.start_page_rects.iter().any(|(x0, y0, x1, y1, _)| x >= *x0 && x <= *x1 && y >= *y0 && y <= *y1);
+                        let cur = if on_link { IDC_HAND } else { IDC_ARROW };
+                        let _ = SetCursor(LoadCursorW(None, cur).unwrap_or_default());
+                        return LRESULT(1);
+                    }
+                    if x >= app.dock_width() + GUTTER_W && x < ed_right && y >= ed_top && y < ed_bottom {
                         let _ = SetCursor(LoadCursorW(None, IDC_IBEAM).unwrap_or_default());
                         return LRESULT(1);
                     }
+                    let _ = SetCursor(LoadCursorW(None, IDC_ARROW).unwrap_or_default());
+                    return LRESULT(1);
                 }
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -4568,9 +5433,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let scale = (app.dpi / 96.0).max(1.0);
             let x = (lparam.0 & 0xffff) as i16 as f32 / scale;
             let y = ((lparam.0 >> 16) & 0xffff) as i16 as f32 / scale;
-            let tb_h = app.toolbar_height();
+            let tab_top = app.toolbar_height() + app.md_toolbar_height();
             let tab_h = app.tabbar_height();
-            if tab_h > 0.0 && y >= tb_h && y < tb_h + tab_h {
+            if tab_h > 0.0 && y >= tab_top && y < tab_top + tab_h {
                 for (x0, x1, idx) in app.tab_rects.clone() {
                     if x >= x0 && x <= x1 {
                         app.close_tab(idx);
@@ -4586,16 +5451,39 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let x = (lparam.0 & 0xffff) as i16 as f32 / scale;
             let y = ((lparam.0 >> 16) & 0xffff) as i16 as f32 / scale;
             let tb_h = app.toolbar_height();
+            let md_tb_h = app.md_toolbar_height();
+            let tab_top = tb_h + md_tb_h;
             let tab_h = app.tabbar_height();
             let rl_h = app.ruler_height();
             let mm_w = app.minimap_width();
+            let pv_w = app.md_preview_width();
+            let hs_h = app.hscroll_height();
             let sb_h = app.statusbar_height();
             let (_, _, win_w, win_h) = app.client_dip();
 
-            // 主工具条点击
+            // 主工具条点击（支持下拉 ▾ 按钮弹窗）
             if tb_h > 0.0 && y < tb_h {
                 if let Some(r) = app.toolbar_rects.iter().find(|r| x >= r.x0 && x <= r.x1).copied() {
-                    app.handle_command(r.id);
+                    if r.has_dropdown && x >= r.x1 - 11.0 {
+                        let mut pt = POINT {
+                            x: (r.x0 * scale) as i32,
+                            y: (tb_h * scale) as i32,
+                        };
+                        let _ = ClientToScreen(hwnd, &mut pt);
+                        if let Some(cmd) = menu::show_toolbar_dropdown(hwnd, pt.x, pt.y, r.id) {
+                            app.handle_command(cmd);
+                        }
+                    } else {
+                        app.handle_command(r.id);
+                    }
+                }
+                return LRESULT(0);
+            }
+
+            // Markdown 第二行格式工具栏点击
+            if md_tb_h > 0.0 && y >= tb_h && y < tb_h + md_tb_h {
+                if let Some(mr) = app.md_toolbar_rects.iter().find(|r| x >= r.x0 && x <= r.x1).copied() {
+                    app.handle_command(mr.id);
                 }
                 return LRESULT(0);
             }
@@ -4612,7 +5500,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
 
             // 顶部标签栏点击
-            if tab_h > 0.0 && y >= tb_h && y < tb_h + tab_h {
+            if tab_h > 0.0 && y >= tab_top && y < tab_top + tab_h {
                 if x >= app.plus_rect.0 && x <= app.plus_rect.1 {
                     app.handle_command(menu::ID_FILE_NEW);
                     return LRESULT(0);
@@ -4636,7 +5524,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let ed_top = app.editor_top();
             let dock_w = app.dock_width();
             let panel_h = app.panel_height();
-            let ed_bottom = (win_h - sb_h - panel_h).max(ed_top);
+            let ed_bottom = (win_h - sb_h - panel_h - hs_h).max(ed_top);
 
             // 开始页热区点击
             if app.show_start_page && x >= dock_w && y >= ed_top && y < ed_bottom {
@@ -4645,11 +5533,63 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                         match act {
                             StartAction::Cmd(c) => app.handle_command(c),
                             StartAction::OpenPath(p) => app.open_path(&p),
+                            StartAction::NewTemplate(syn) => {
+                                app.show_start_page = false;
+                                let n = app.tabs.len() + 1;
+                                let mut d = Document::new_empty(&format!("未命名 {}", n));
+                                d.apply_syntax(syn, &app.bundle);
+                                app.tabs.push(d);
+                                app.active = app.tabs.len() - 1;
+                                app.update_title();
+                                app.redraw();
+                            }
                         }
                         break;
                     }
                 }
                 return LRESULT(0);
+            }
+
+            // 水平滚动条点击与拖拽
+            if hs_h > 0.0 && y >= ed_bottom && y < ed_bottom + hs_h {
+                if let Some((hs_x, _, h_thumb_x, h_thumb_w, max_x)) = app.hscroll_thumb_rect() {
+                    let hs_right = win_w - SCROLLBAR_W - mm_w - pv_w;
+                    if x >= hs_x && x < hs_x + SB_BTN_H {
+                        let d = app.doc_mut();
+                        d.scroll_x = (d.scroll_x - 48.0).max(0.0);
+                        app.redraw();
+                    } else if x > hs_right - SB_BTN_H && x <= hs_right {
+                        let d = app.doc_mut();
+                        d.scroll_x = (d.scroll_x + 48.0).min(max_x);
+                        app.redraw();
+                    } else if x >= h_thumb_x && x <= h_thumb_x + h_thumb_w {
+                        app.dragging_hscroll = true;
+                        app.hsb_drag_offset = x - h_thumb_x;
+                        SetCapture(hwnd);
+                    } else if x >= hs_x && x <= hs_right {
+                        let track_w = (hs_right - hs_x - SB_BTN_H * 2.0 - h_thumb_w).max(1.0);
+                        let ratio = ((x - (hs_x + SB_BTN_H) - h_thumb_w * 0.5) / track_w).clamp(0.0, 1.0);
+                        app.doc_mut().scroll_x = ratio * max_x;
+                        app.redraw();
+                    }
+                }
+                return LRESULT(0);
+            }
+
+            // 内置 Markdown 预览窗格顶部按钮
+            if pv_w > 0.0 && y >= ed_top && y < ed_top + 24.0 {
+                let px1 = win_w - SCROLLBAR_W - mm_w;
+                if x >= px1 - 30.0 && x <= px1 {
+                    app.md_preview_visible = false;
+                    app.redraw();
+                    return LRESULT(0);
+                } else if x >= px1 - 66.0 && x < px1 - 30.0 {
+                    app.export_markdown_html();
+                    return LRESULT(0);
+                } else if x >= px1 - 104.0 && x < px1 - 66.0 {
+                    app.open_web_preview();
+                    return LRESULT(0);
+                }
             }
 
             if panel_h > 0.0 && y >= ed_bottom && y < ed_bottom + panel_h {
@@ -4821,14 +5761,24 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 }
                 if let Some((sb_x, sb_top, thumb_y, thumb_h, max_scroll)) = app.vscroll_thumb_rect() {
                     if x >= sb_x {
-                        if y >= thumb_y && y <= thumb_y + thumb_h {
+                        if y < sb_top + SB_BTN_H {
+                            let lh = app.line_h;
+                            let d = app.doc_mut();
+                            d.scroll_y = (d.scroll_y - lh * 3.0).max(0.0);
+                            app.redraw();
+                        } else if y > ed_bottom - SB_BTN_H {
+                            let lh = app.line_h;
+                            let d = app.doc_mut();
+                            d.scroll_y = (d.scroll_y + lh * 3.0).min(max_scroll);
+                            app.redraw();
+                        } else if y >= thumb_y && y <= thumb_y + thumb_h {
                             app.dragging_sb = true;
                             app.sb_drag_offset = y - thumb_y;
                             SetCapture(hwnd);
                         } else {
                             let ed_h = app.editor_height();
-                            let track_span = (ed_h - thumb_h).max(1.0);
-                            let ratio = ((y - sb_top - thumb_h * 0.5) / track_span).clamp(0.0, 1.0);
+                            let track_span = (ed_h - SB_BTN_H * 2.0 - thumb_h).max(1.0);
+                            let ratio = ((y - sb_top - SB_BTN_H - thumb_h * 0.5) / track_span).clamp(0.0, 1.0);
                             app.doc_mut().scroll_y = ratio * max_scroll;
                             app.redraw();
                         }
@@ -4849,8 +5799,16 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     }
                 }
                 app.ac_visible = false;
-                let shift = key_down(VK_SHIFT.0);
-                app.doc_mut().move_caret(pos, shift);
+                if key_down(VK_MENU.0) {
+                    app.col_drag_anchor = Some(pos);
+                    let d = app.doc_mut();
+                    d.extra_carets.clear();
+                    d.move_caret(pos, false);
+                } else {
+                    app.col_drag_anchor = None;
+                    let shift = key_down(VK_SHIFT.0);
+                    app.doc_mut().move_caret(pos, shift);
+                }
                 app.dragging = true;
                 SetCapture(hwnd);
                 app.caret_visible = true;
@@ -4896,9 +5854,21 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
+            if !app.tracking_mouse {
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                let _ = TrackMouseEvent(&mut tme);
+                app.tracking_mouse = true;
+            }
             let scale = (app.dpi / 96.0).max(1.0);
             let x = (lparam.0 & 0xffff) as i16 as f32 / scale;
             let y = ((lparam.0 >> 16) & 0xffff) as i16 as f32 / scale;
+            let tb_h = app.toolbar_height();
+            let md_tb_h = app.md_toolbar_height();
             if app.dragging_minimap {
                 let ed_top = app.editor_top();
                 let ed_h = app.editor_height().max(1.0);
@@ -4906,43 +5876,129 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 let ratio = ((y - ed_top) / ed_h).clamp(0.0, 1.0);
                 app.doc_mut().scroll_y = ratio * (total_h - ed_h * 0.5).max(0.0);
                 app.redraw();
+            } else if app.dragging_hscroll {
+                if let Some((hs_x, _, _, h_thumb_w, max_x)) = app.hscroll_thumb_rect() {
+                    let (_, _, win_w, _) = app.client_dip();
+                    let hs_right = win_w - SCROLLBAR_W - app.minimap_width() - app.md_preview_width();
+                    let span = (hs_right - hs_x - SB_BTN_H * 2.0 - h_thumb_w).max(1.0);
+                    let ratio = ((x - app.hsb_drag_offset - (hs_x + SB_BTN_H)) / span).clamp(0.0, 1.0);
+                    app.doc_mut().scroll_x = ratio * max_x;
+                    app.redraw();
+                }
             } else if app.dragging_sb {
                 if let Some((_, sb_top, _, thumb_h, max_scroll)) = app.vscroll_thumb_rect() {
                     let ed_h = app.editor_height();
-                    let track_span = (ed_h - thumb_h).max(1.0);
-                    let ratio = ((y - app.sb_drag_offset - sb_top) / track_span).clamp(0.0, 1.0);
+                    let track_span = (ed_h - SB_BTN_H * 2.0 - thumb_h).max(1.0);
+                    let ratio = ((y - app.sb_drag_offset - sb_top - SB_BTN_H) / track_span).clamp(0.0, 1.0);
                     app.doc_mut().scroll_y = ratio * max_scroll;
                     app.redraw();
                 }
             } else if app.dragging {
                 let pos = app.hit_test_editor(x, y);
-                app.doc_mut().move_caret(pos, true);
-                app.ensure_caret_visible();
-                app.redraw();
-            } else if app.toolbar_height() > 0.0 && y < app.toolbar_height() {
+                if let Some(anc) = app.col_drag_anchor {
+                    let l0 = anc.line.min(pos.line);
+                    let l1 = anc.line.max(pos.line);
+                    let target_col = pos.col;
+                    let d = app.doc_mut();
+                    d.extra_carets.clear();
+                    for li in l0..=l1 {
+                        let max_c = d.lines[li].chars().count();
+                        let col = target_col.min(max_c);
+                        if li == pos.line {
+                            d.caret = Pos { line: li, col };
+                            d.anchor = d.caret;
+                        } else {
+                            d.extra_carets.push(Pos { line: li, col });
+                        }
+                    }
+                    app.redraw();
+                } else {
+                    app.doc_mut().move_caret(pos, true);
+                    app.ensure_caret_visible();
+                    app.redraw();
+                }
+            } else if tb_h > 0.0 && y < tb_h {
+                let mut changed = app.hover_md_tool_id.take().is_some() || app.hover_start_idx.take().is_some();
                 if let Some(r) = app.toolbar_rects.iter().find(|r| x >= r.x0 && x <= r.x1).copied() {
                     if app.hover_tool_id != Some(r.id) {
                         app.hover_tool_id = Some(r.id);
                         app.hover_tool_tip = r.tip.to_string();
-                        app.redraw();
+                        changed = true;
                     }
                 } else if app.hover_tool_id.is_some() {
                     app.hover_tool_id = None;
                     app.hover_tool_tip.clear();
+                    changed = true;
+                }
+                if changed {
                     app.redraw();
                 }
-            } else if app.hover_tool_id.is_some() {
-                app.hover_tool_id = None;
-                app.hover_tool_tip.clear();
-                app.redraw();
+            } else if md_tb_h > 0.0 && y >= tb_h && y < tb_h + md_tb_h {
+                let mut changed = app.hover_tool_id.take().is_some() || app.hover_start_idx.take().is_some();
+                if let Some(mr) = app.md_toolbar_rects.iter().find(|r| x >= r.x0 && x <= r.x1).copied() {
+                    if app.hover_md_tool_id != Some(mr.id) {
+                        app.hover_md_tool_id = Some(mr.id);
+                        app.hover_tool_tip = mr.tip.to_string();
+                        changed = true;
+                    }
+                } else if app.hover_md_tool_id.is_some() {
+                    app.hover_md_tool_id = None;
+                    app.hover_tool_tip.clear();
+                    changed = true;
+                }
+                if changed {
+                    app.redraw();
+                }
+            } else {
+                let mut changed = false;
+                if app.hover_tool_id.is_some() || app.hover_md_tool_id.is_some() {
+                    app.hover_tool_id = None;
+                    app.hover_md_tool_id = None;
+                    app.hover_tool_tip.clear();
+                    changed = true;
+                }
+                let next_start = if app.show_start_page {
+                    app.start_page_rects
+                        .iter()
+                        .position(|(x0, y0, x1, y1, _)| x >= *x0 && x <= *x1 && y >= *y0 && y <= *y1)
+                } else {
+                    None
+                };
+                if app.hover_start_idx != next_start {
+                    app.hover_start_idx = next_start;
+                    changed = true;
+                }
+                if changed {
+                    app.redraw();
+                }
             }
             LRESULT(0)
         }
+        WM_MOUSELEAVE | WM_NCMOUSEMOVE => {
+            app.tracking_mouse = false;
+            if app.hover_tool_id.is_some()
+                || app.hover_md_tool_id.is_some()
+                || app.hover_start_idx.is_some()
+                || !app.hover_tool_tip.is_empty()
+            {
+                app.hover_tool_id = None;
+                app.hover_md_tool_id = None;
+                app.hover_start_idx = None;
+                app.hover_tool_tip.clear();
+                app.redraw();
+            }
+            if msg == WM_NCMOUSEMOVE {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            } else {
+                LRESULT(0)
+            }
+        }
         WM_LBUTTONUP => {
-            if app.dragging || app.dragging_sb || app.dragging_minimap {
+            if app.dragging || app.dragging_sb || app.dragging_minimap || app.dragging_hscroll {
                 app.dragging = false;
                 app.dragging_sb = false;
                 app.dragging_minimap = false;
+                app.dragging_hscroll = false;
                 let _ = ReleaseCapture();
             }
             LRESULT(0)
@@ -4955,9 +6011,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
 
-            let tb_h = app.toolbar_height();
+            let tab_top = app.toolbar_height() + app.md_toolbar_height();
             let tab_h = app.tabbar_height();
-            if tab_h > 0.0 && y >= tb_h && y < tb_h + tab_h {
+            if tab_h > 0.0 && y >= tab_top && y < tab_top + tab_h {
                 for (x0, x1, idx) in app.tab_rects.clone() {
                     if x >= x0 && x <= x1 {
                         app.active = idx;
@@ -5071,7 +6127,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let sb_h = if app.focus_mode { 0.0 } else { STATUS_BAR_H };
             let ed_bottom = (app.client_dip().3 - sb_h - panel_h).max(ed_top);
 
-            if dock_w > 0.0 && mx >= 0.0 && mx < dock_w && my >= ed_top && my < ed_bottom {
+            let pv_w = app.md_preview_width();
+            let (_, _, win_w, _) = app.client_dip();
+            if pv_w > 0.0 && mx >= win_w - SCROLLBAR_W - app.minimap_width() - pv_w && mx < win_w - SCROLLBAR_W - app.minimap_width() && my >= ed_top && my < ed_bottom {
+                app.md_preview_scroll = (app.md_preview_scroll - delta * 48.0).max(0.0);
+                app.redraw();
+            } else if dock_w > 0.0 && mx >= 0.0 && mx < dock_w && my >= ed_top && my < ed_bottom {
                 app.dock_scroll = (app.dock_scroll - delta * 44.0).max(0.0);
                 app.redraw();
             } else if panel_h > 0.0 && my >= ed_bottom && my < ed_bottom + panel_h {
@@ -5207,7 +6268,7 @@ fn main() {
         let w = ws.width.unwrap_or(1180.0) as i32;
         let h = ws.height.unwrap_or(760.0) as i32;
 
-        let title = to_wide("MiniEdit 2.0");
+        let title = to_wide("MiniEdit 2.2.1");
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             class_name,
@@ -5241,5 +6302,253 @@ fn main() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+    }
+}
+
+struct SettingsResult {
+    theme_idx: usize,
+    zoom: i32,
+    line_spacing_pct: u32,
+    tab_size: usize,
+    hide_single_tab: bool,
+    show_ruler: bool,
+    show_minimap: bool,
+    auto_pair: bool,
+    grayscale_aa: bool,
+}
+
+struct SettingsDlgState {
+    done: bool,
+    accepted: bool,
+    cmb_theme: HWND,
+    edt_zoom: HWND,
+    edt_ls: HWND,
+    edt_tab: HWND,
+    chk_hide_tab: HWND,
+    chk_ruler: HWND,
+    chk_minimap: HWND,
+    chk_autopair: HWND,
+    chk_gray: HWND,
+    result: SettingsResult,
+}
+
+unsafe extern "system" fn settings_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SettingsDlgState;
+    if msg == WM_COMMAND && !ptr.is_null() {
+        let id = (wparam.0 & 0xffff) as usize;
+        let st = &mut *ptr;
+        if id == 1 {
+            let get_num = |h: HWND, def: i32| -> i32 {
+                let len = GetWindowTextLengthW(h);
+                if len <= 0 {
+                    return def;
+                }
+                let mut buf = vec![0u16; len as usize + 1];
+                let got = GetWindowTextW(h, &mut buf);
+                String::from_utf16_lossy(&buf[..got as usize]).trim().parse::<i32>().unwrap_or(def)
+            };
+            let is_chk = |h: HWND| -> bool { SendMessageW(h, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1 };
+            let sel = SendMessageW(st.cmb_theme, 0x0147, WPARAM(0), LPARAM(0)).0;
+            if sel >= 0 {
+                st.result.theme_idx = sel as usize;
+            }
+            st.result.zoom = (get_num(st.edt_zoom, 14) - 14).clamp(-4, 12);
+            st.result.line_spacing_pct = get_num(st.edt_ls, 155).clamp(125, 200) as u32;
+            st.result.tab_size = get_num(st.edt_tab, 4).clamp(2, 8) as usize;
+            st.result.hide_single_tab = is_chk(st.chk_hide_tab);
+            st.result.show_ruler = is_chk(st.chk_ruler);
+            st.result.show_minimap = is_chk(st.chk_minimap);
+            st.result.auto_pair = is_chk(st.chk_autopair);
+            st.result.grayscale_aa = is_chk(st.chk_gray);
+            st.accepted = true;
+            st.done = true;
+            return LRESULT(0);
+        } else if id == 2 {
+            st.done = true;
+            return LRESULT(0);
+        }
+    } else if msg == WM_CLOSE && !ptr.is_null() {
+        (*ptr).done = true;
+        return LRESULT(0);
+    }
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_settings_dialog(
+    parent: HWND,
+    themes: &[String],
+    cur_theme_idx: usize,
+    zoom: i32,
+    line_spacing_pct: u32,
+    tab_size: usize,
+    hide_single_tab: bool,
+    show_ruler: bool,
+    show_minimap: bool,
+    auto_pair: bool,
+    grayscale_aa: bool,
+) -> Option<SettingsResult> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        BM_SETCHECK, CB_ADDSTRING, CB_SETCURSEL, CBS_DROPDOWNLIST, DestroyWindow,
+        PeekMessageW, PM_REMOVE, WS_CAPTION, WS_POPUP, WS_SYSMENU, WS_VISIBLE,
+        WS_VSCROLL as WSV,
+    };
+    unsafe {
+        let hinst = GetModuleHandleW(None).unwrap_or_default();
+        let cls = w!("MiniEditSettingsDlg");
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(settings_wnd_proc),
+            hInstance: hinst.into(),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            hbrBackground: windows::Win32::Graphics::Gdi::HBRUSH(6 as _),
+            lpszClassName: cls,
+            ..Default::default()
+        };
+        let _ = RegisterClassExW(&wc);
+
+        let dlg_w = 390;
+        let dlg_h = 335;
+        let dlg = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            cls,
+            w!("设置 / 首选项"),
+            WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+            260, 180, dlg_w, dlg_h,
+            parent,
+            None,
+            hinst,
+            None,
+        ).ok()?;
+
+        let mk_lbl = |txt: &str, x: i32, y: i32, w: i32| {
+            let wt = to_wide(txt);
+            let _ = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                PCWSTR(wt.as_ptr()),
+                WS_CHILD | WS_VISIBLE,
+                x, y, w, 22,
+                dlg, None, hinst, None,
+            );
+        };
+        let mk_chk = |txt: &str, x: i32, y: i32, w: i32, checked: bool| -> HWND {
+            let wt = to_wide(txt);
+            let h = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("BUTTON"),
+                PCWSTR(wt.as_ptr()),
+                WS_CHILD | WS_VISIBLE | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(BS_AUTOCHECKBOX as u32),
+                x, y, w, 22,
+                dlg, None, hinst, None,
+            ).unwrap_or_default();
+            if checked {
+                let _ = SendMessageW(h, BM_SETCHECK, WPARAM(1), LPARAM(0));
+            }
+            h
+        };
+        let mk_edt = |val: &str, x: i32, y: i32, w: i32| -> HWND {
+            let wt = to_wide(val);
+            CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("EDIT"),
+                PCWSTR(wt.as_ptr()),
+                WS_CHILD | WS_VISIBLE | WS_BORDER | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+                x, y, w, 24,
+                dlg, None, hinst, None,
+            ).unwrap_or_default()
+        };
+
+        mk_lbl("配色主题：", 22, 22, 90);
+        let cmb_theme = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            w!("COMBOBOX"),
+            PCWSTR::null(),
+            WS_CHILD | WS_VISIBLE | WSV | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(CBS_DROPDOWNLIST as u32),
+            120, 20, 236, 220,
+            dlg, None, hinst, None,
+        ).unwrap_or_default();
+        for t in themes {
+            let lbl = to_wide(&menu::theme_display_name(t));
+            let _ = SendMessageW(cmb_theme, CB_ADDSTRING, WPARAM(0), LPARAM(lbl.as_ptr() as isize));
+        }
+        let _ = SendMessageW(cmb_theme, CB_SETCURSEL, WPARAM(cur_theme_idx), LPARAM(0));
+
+        mk_lbl("字号 (px)：", 22, 58, 90);
+        let edt_zoom = mk_edt(&(14 + zoom).max(9).to_string(), 120, 56, 76);
+
+        mk_lbl("行距 (%)：", 214, 58, 70);
+        let edt_ls = mk_edt(&line_spacing_pct.to_string(), 286, 56, 70);
+
+        mk_lbl("Tab 宽度：", 22, 94, 90);
+        let edt_tab = mk_edt(&tab_size.to_string(), 120, 92, 76);
+
+        let chk_hide_tab = mk_chk("单文件时自动隐藏标签栏", 24, 130, 320, hide_single_tab);
+        let chk_ruler = mk_chk("显示横向列标尺", 24, 156, 320, show_ruler);
+        let chk_minimap = mk_chk("显示右侧代码缩略图", 24, 182, 320, show_minimap);
+        let chk_autopair = mk_chk("自动配对括号与引号", 24, 208, 320, auto_pair);
+        let chk_gray = mk_chk("深色主题灰度平滑渲染 (DirectWrite)", 24, 234, 320, grayscale_aa);
+
+        let _ = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            w!("BUTTON"),
+            w!("确定"),
+            WS_CHILD | WS_VISIBLE | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(BS_PUSHBUTTON as u32),
+            174, 266, 86, 28,
+            dlg, windows::Win32::UI::WindowsAndMessaging::HMENU(1 as _), hinst, None,
+        );
+        let _ = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            w!("BUTTON"),
+            w!("取消"),
+            WS_CHILD | WS_VISIBLE | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(BS_PUSHBUTTON as u32),
+            270, 266, 86, 28,
+            dlg, windows::Win32::UI::WindowsAndMessaging::HMENU(2 as _), hinst, None,
+        );
+
+        let mut st = SettingsDlgState {
+            done: false,
+            accepted: false,
+            cmb_theme,
+            edt_zoom,
+            edt_ls,
+            edt_tab,
+            chk_hide_tab,
+            chk_ruler,
+            chk_minimap,
+            chk_autopair,
+            chk_gray,
+            result: SettingsResult {
+                theme_idx: cur_theme_idx,
+                zoom,
+                line_spacing_pct,
+                tab_size,
+                hide_single_tab,
+                show_ruler,
+                show_minimap,
+                auto_pair,
+                grayscale_aa,
+            },
+        };
+        SetWindowLongPtrW(dlg, GWLP_USERDATA, &mut st as *mut _ as isize);
+        let _ = EnableWindow(parent, false);
+        let mut msg = MSG::default();
+        while !st.done {
+            if PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+        let _ = EnableWindow(parent, true);
+        let _ = DestroyWindow(dlg);
+        let _ = SetFocus(parent);
+        if st.accepted { Some(st.result) } else { None }
     }
 }

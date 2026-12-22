@@ -101,6 +101,19 @@ pub fn tokenize_line<'a>(
     let mut spans = Vec::new();
     let len = line.len();
     let mut i = 0;
+    // 在行首优先检测零宽结束正则（如 GFM 表格 ^(?![ \t]*\|)、引用 ^$、缩进代码块），
+    // 确保离开对应区块后的第一行立刻退栈，不把后文标题与列表吞掉。
+    while let Some(&top) = stack.last() {
+        if let Some(ref er) = top.end_re {
+            if let Some((s, e)) = find_sticky_zero_ok(er, line, 0) {
+                if s == 0 && e == 0 {
+                    stack.pop();
+                    continue;
+                }
+            }
+        }
+        break;
+    }
     let mut cur_color = stack.last().map_or(-1, |r| r.color);
     let mut cur_start = 0;
 
@@ -201,6 +214,7 @@ pub fn tokenize_line<'a>(
                             })
                             .collect();
                         ordered.sort_by_key(|x| x.0);
+                        let max_cap_end = ordered.iter().map(|x| x.1).max().unwrap_or(start_at);
                         let mut cursor = start_at;
                         for (gs, ge, gc) in ordered {
                             if gs > cursor {
@@ -209,10 +223,17 @@ pub fn tokenize_line<'a>(
                             set_color(gc, gs, &mut cur_color, &mut cur_start, &mut spans);
                             cursor = ge;
                         }
-                        if cursor < end_at {
-                            set_color(it.color, cursor, &mut cur_color, &mut cur_start, &mut spans);
-                        }
-                        i = end_at;
+                        // 对 COLOR_DEFAULT 且仅高亮前导符号的规则（如 Markdown 列表项 `- ...`），
+                        // 只消费捕获组前缀，允许后续的 **加粗**、`代码`、链接继续正常着色。
+                        let consume_to = if it.color == 0 && max_cap_end > start_at && max_cap_end < end_at {
+                            max_cap_end
+                        } else {
+                            if cursor < end_at {
+                                set_color(it.color, cursor, &mut cur_color, &mut cur_start, &mut spans);
+                            }
+                            end_at
+                        };
+                        i = consume_to;
                         set_color(here.color, i, &mut cur_color, &mut cur_start, &mut spans);
                         handled = true;
                         break;
@@ -288,4 +309,53 @@ pub fn highlight_lines(lines: &[String], root: &CompiledRegion, max_lines: usize
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mac::interpret;
+    use std::path::PathBuf;
+
+    #[test]
+    fn markdown_table_exit_and_list_inline_highlight() {
+        let syn_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../assets/reference/syntax");
+        let const_src = std::fs::read_to_string(syn_dir.join("const.mac")).unwrap();
+        let md_src = std::fs::read_to_string(syn_dir.join("markdown.mac")).unwrap();
+        let mut files = std::collections::HashMap::new();
+        files.insert("const.mac".to_string(), const_src);
+        files.insert("markdown.mac".to_string(), md_src.clone());
+        let parsed = interpret(&md_src, &files, "markdown.mac");
+        let compiled = compile(&parsed.root);
+        let lines = vec![
+            "# Title".to_string(),
+            "| A | B |".to_string(),
+            "| --- | --- |".to_string(),
+            "| **bold** | `code` |".to_string(),
+            "".to_string(),
+            "## After Table".to_string(),
+            "- **list bold** and `inline`".to_string(),
+        ];
+        let got = highlight_lines(&lines, &compiled, 100);
+        // 表格后的 ## 标题应为 COLOR_WORD1 (16)
+        assert!(
+            got[5].iter().any(|s| s.color == 16 && s.start == 0),
+            "heading after table should get COLOR_WORD1, got {:?}",
+            got[5]
+        );
+        // 列表行内 **list bold** 应为 COLOR_HIGHLIGHT2 (21)，`inline` 应为 COLOR_COMMENT1 (1)
+        let line6 = &lines[6];
+        let b_pos = line6.find("**list bold**").unwrap();
+        let c_pos = line6.find("`inline`").unwrap();
+        assert!(
+            got[6].iter().any(|s| s.color == 21 && s.start == b_pos),
+            "list bold should get COLOR_HIGHLIGHT2, got {:?}",
+            got[6]
+        );
+        assert!(
+            got[6].iter().any(|s| s.color == 1 && s.start == c_pos),
+            "list inline code should get COLOR_COMMENT1, got {:?}",
+            got[6]
+        );
+    }
 }
