@@ -4,7 +4,7 @@
 !include "FileFunc.nsh"
 
 !define APPNAME "MiniEdit"
-!define VERSION "2.2.1"
+!define VERSION "2.2.2"
 !define PUBLISHER "MiniEdit"
 !define EXE "MiniEdit.exe"
 

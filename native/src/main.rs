@@ -617,7 +617,7 @@ impl EditorApp {
         app.open_initial_tabs();
         app.refresh_menu();
         app.update_title();
-        app.log_output("MiniEdit 2.2.1 就绪。");
+        app.log_output("MiniEdit 2.2.2 就绪。");
         Ok(app)
     }
 
@@ -2212,12 +2212,12 @@ impl EditorApp {
 
         let (sel_start, sel_end) = self.doc().selection_range();
         let has_sel = self.doc().has_selection();
-        let sel_word = if self.highlight_sel {
-            if has_sel {
-                let s = self.doc().selected_text();
-                if !s.is_empty() && !s.contains('\n') && s.len() <= 64 { Some(s) } else { None }
+        let sel_word = if self.highlight_sel && has_sel {
+            let s = self.doc().selected_text();
+            if !s.trim().is_empty() && !s.contains('\n') && s.len() <= 128 {
+                Some(s)
             } else {
-                self.doc().word_at(self.doc().caret).map(|(_, _, w)| w)
+                None
             }
         } else {
             None
@@ -2242,6 +2242,24 @@ impl EditorApp {
                 .map(|v| v.as_slice())
                 .unwrap_or(&[]);
             let layout = self.make_line_layout(line, spans, Some(&rt));
+            if let Some(ref lay) = layout {
+                if has_sel && li >= sel_start.line && li <= sel_end.line {
+                    let c0 = if li == sel_start.line { sel_start.col } else { 0 };
+                    let c1 = if li == sel_end.line { sel_end.col } else { line.chars().count() };
+                    let u0 = char_col_to_utf16(line, c0);
+                    let u1 = char_col_to_utf16(line, c1);
+                    if u1 > u0 {
+                        if let Ok(sf_brush) = unsafe { rt.CreateSolidColorBrush(&c_color(self.theme.sel_fg), None) } {
+                            unsafe {
+                                let _ = lay.SetDrawingEffect(
+                                    &sf_brush,
+                                    DWRITE_TEXT_RANGE { startPosition: u0, length: u1 - u0 },
+                                );
+                            }
+                        }
+                    }
+                }
+            }
             let row_h = self.line_visual_height(layout.as_ref());
             if cur_y + row_h >= scroll_y {
                 line_layouts.push((cur_y, row_h, li, layout));
@@ -2276,7 +2294,22 @@ impl EditorApp {
             let b_border = mk_brush(self.theme.chrome_border);
             let b_tab_active = mk_brush(self.theme.tab_active_bg);
             let b_guide = mk_brush(self.theme.guide);
-            let b_brace = mk_brush(self.theme.found.with_alpha(0.18));
+            let b_brace = mk_brush(self.theme.found.with_alpha(0.32));
+            let same_fill_col = if self.theme.dark {
+                Rgb::from_hex("#5E521C").unwrap().with_alpha(0.88)
+            } else if self.theme.found.luminance() > 0.7 {
+                self.theme.found.with_alpha(0.95)
+            } else {
+                Rgb::from_hex("#FFFF80").unwrap().with_alpha(0.95)
+            };
+            let same_border_col = if self.theme.dark {
+                Rgb::from_hex("#C8A832").unwrap()
+            } else {
+                Rgb::from_hex("#D4B420").unwrap()
+            };
+            let b_same_fill = mk_brush(same_fill_col);
+            let b_same_border = mk_brush(same_border_col);
+            let b_active_blend = mk_brush(self.theme.active_line.with_alpha(0.38));
 
             // 1. 编辑器区（带裁剪）
             rt.PushAxisAlignedClip(
@@ -2386,6 +2419,23 @@ impl EditorApp {
                             self.theme.dark,
                         );
                     }
+                    // 自动换行续行装订线小圆点提示
+                    if self.word_wrap && *row_h > self.line_h * 1.3 {
+                        let sub_lines = ((*row_h / self.line_h).round() as usize).max(1);
+                        for k in 1..sub_lines {
+                            rt.FillEllipse(
+                                &D2D1_ELLIPSE {
+                                    point: D2D_POINT_2F {
+                                        x: dock_w + GUTTER_W - 22.0,
+                                        y: y + k as f32 * self.line_h + self.line_h * 0.55,
+                                    },
+                                    radiusX: 1.3,
+                                    radiusY: 1.3,
+                                },
+                                gf,
+                            );
+                        }
+                    }
                 }
                 if let Some(ref bd) = b_border {
                     rt.DrawLine(
@@ -2395,47 +2445,6 @@ impl EditorApp {
                         1.0,
                         None,
                     );
-                }
-
-                // 选区背景（支持自动换行后的多视觉行精确高亮）
-                if has_sel && *li >= sel_start.line && *li <= sel_end.line {
-                    if let (Some(ref layout), Some(ref sb)) = (layout_opt, &b_sel) {
-                        let line_str = &self.tabs[self.active].lines[*li];
-                        let c0 = if *li == sel_start.line { sel_start.col } else { 0 };
-                        let c1 = if *li == sel_end.line {
-                            sel_end.col
-                        } else {
-                            line_str.chars().count()
-                        };
-                        let u0 = char_col_to_utf16(line_str, c0);
-                        let u1 = char_col_to_utf16(line_str, c1);
-                        if u1 > u0 {
-                            let mut metrics_buf = vec![DWRITE_HIT_TEST_METRICS::default(); 32];
-                            let mut actual = 0u32;
-                            let _ = layout.HitTestTextRange(u0, u1 - u0, 0.0, 0.0, Some(&mut metrics_buf), &mut actual);
-                            for m in metrics_buf.iter().take(actual as usize) {
-                                rt.FillRectangle(
-                                    &D2D_RECT_F {
-                                        left: (dock_w + GUTTER_W + 6.0 + m.left - scroll_x).max(dock_w + GUTTER_W),
-                                        top: y + m.top,
-                                        right: (dock_w + GUTTER_W + 6.0 + m.left + m.width - scroll_x).max(dock_w + GUTTER_W),
-                                        bottom: y + m.top + m.height,
-                                    },
-                                    sb,
-                                );
-                            }
-                        } else if *li != sel_end.line {
-                            rt.FillRectangle(
-                                &D2D_RECT_F {
-                                    left: dock_w + GUTTER_W + 6.0,
-                                    top: y,
-                                    right: dock_w + GUTTER_W + 14.0,
-                                    bottom: y + self.line_h,
-                                },
-                                sb,
-                            );
-                        }
-                    }
                 }
 
                 // 缩进参考线 & 匹配括号高亮
@@ -2494,9 +2503,48 @@ impl EditorApp {
                     }
                 }
 
-                // 选中词全篇高亮
+                // 语法 Token 独立背景色块（如 Highlight2 珊瑚橙底白字）
+                if let Some(ref layout) = layout_opt {
+                    let line_str = &self.tabs[self.active].lines[*li];
+                    if let Some(line_spans) = self.tabs[self.active].spans.get(*li) {
+                        for sp in line_spans {
+                            let idx = sp.color.clamp(0, 63) as usize;
+                            if let Some(tbg) = self.theme.tokens[idx].bg {
+                                let u0 = byte_to_utf16(line_str, sp.start);
+                                let u1 = byte_to_utf16(line_str, sp.end);
+                                if u1 > u0 {
+                                    if let Some(ref tbb) = mk_brush(tbg) {
+                                        let mut metrics_buf = vec![DWRITE_HIT_TEST_METRICS::default(); 16];
+                                        let mut actual = 0u32;
+                                        let _ = layout.HitTestTextRange(u0, u1 - u0, 0.0, 0.0, Some(&mut metrics_buf), &mut actual);
+                                        for m in metrics_buf.iter().take(actual as usize) {
+                                            let l = (dock_w + GUTTER_W + 6.0 + m.left - scroll_x).max(dock_w + GUTTER_W);
+                                            let r = (dock_w + GUTTER_W + 6.0 + m.left + m.width - scroll_x).max(dock_w + GUTTER_W);
+                                            if r > l {
+                                                let rect = D2D_RECT_F {
+                                                    left: l - 0.5,
+                                                    top: y + m.top + 1.0,
+                                                    right: r + 0.5,
+                                                    bottom: y + m.top + m.height - 1.0,
+                                                };
+                                                rt.FillRectangle(&rect, tbb);
+                                                if *li == caret.line {
+                                                    if let Some(ref ab) = b_active_blend {
+                                                        rt.FillRectangle(&rect, ab);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 选中词全篇亮黄圆角框高亮（精确支持自动换行与跳过当前选区）
                 if let Some(ref sw) = sel_word {
-                    if let (Some(ref layout), Some(ref bb)) = (layout_opt, &b_brace) {
+                    if let (Some(ref layout), Some(ref fb), Some(ref eb)) = (layout_opt, &b_same_fill, &b_same_border) {
                         let line_str = &self.tabs[self.active].lines[*li];
                         let mut pos = 0usize;
                         while let Some(found) = line_str[pos..].find(sw.as_str()) {
@@ -2504,22 +2552,37 @@ impl EditorApp {
                             let be = bs + sw.len();
                             let c0 = line_str[..bs].chars().count();
                             let c1 = line_str[..be].chars().count();
-                            let mut hx0 = 0.0f32;
-                            let mut hx1 = 0.0f32;
-                            let mut dy = 0.0f32;
-                            let mut m = DWRITE_HIT_TEST_METRICS::default();
-                            let _ = layout.HitTestTextPosition(char_col_to_utf16(line_str, c0), false, &mut hx0, &mut dy, &mut m);
-                            let _ = layout.HitTestTextPosition(char_col_to_utf16(line_str, c1), false, &mut hx1, &mut dy, &mut m);
-                            if hx1 > hx0 {
-                                rt.FillRectangle(
-                                    &D2D_RECT_F {
-                                        left: (dock_w + GUTTER_W + 6.0 + hx0 - scroll_x).max(dock_w + GUTTER_W),
-                                        top: y + 1.0,
-                                        right: (dock_w + GUTTER_W + 6.0 + hx1 - scroll_x).max(dock_w + GUTTER_W),
-                                        bottom: y + self.line_h - 1.0,
-                                    },
-                                    bb,
-                                );
+                            let is_active_sel = has_sel
+                                && sel_start.line == *li
+                                && sel_end.line == *li
+                                && sel_start.col == c0
+                                && sel_end.col == c1;
+                            if !is_active_sel {
+                                let u0 = byte_to_utf16(line_str, bs);
+                                let u1 = byte_to_utf16(line_str, be);
+                                if u1 > u0 {
+                                    let mut metrics_buf = vec![DWRITE_HIT_TEST_METRICS::default(); 8];
+                                    let mut actual = 0u32;
+                                    let _ = layout.HitTestTextRange(u0, u1 - u0, 0.0, 0.0, Some(&mut metrics_buf), &mut actual);
+                                    for m in metrics_buf.iter().take(actual as usize) {
+                                        let l = (dock_w + GUTTER_W + 6.0 + m.left - scroll_x).max(dock_w + GUTTER_W);
+                                        let r = (dock_w + GUTTER_W + 6.0 + m.left + m.width - scroll_x).max(dock_w + GUTTER_W);
+                                        if r > l {
+                                            let rr = D2D1_ROUNDED_RECT {
+                                                rect: D2D_RECT_F {
+                                                    left: l - 1.0,
+                                                    top: y + m.top + 1.0,
+                                                    right: r + 1.0,
+                                                    bottom: y + m.top + m.height - 1.0,
+                                                },
+                                                radiusX: 2.0,
+                                                radiusY: 2.0,
+                                            };
+                                            rt.FillRoundedRectangle(&rr, fb);
+                                            rt.DrawRoundedRectangle(&rr, eb, 1.0, None);
+                                        }
+                                    }
+                                }
                             }
                             pos = be;
                         }
@@ -2540,24 +2603,23 @@ impl EditorApp {
                                 while let Some(found) = line_str[pos..].find(mw.as_str()) {
                                     let bs = pos + found;
                                     let be = bs + mw.len();
-                                    let c0 = line_str[..bs].chars().count();
-                                    let c1 = line_str[..be].chars().count();
-                                    let mut hx0 = 0.0f32;
-                                    let mut hx1 = 0.0f32;
-                                    let mut dy = 0.0f32;
-                                    let mut m = DWRITE_HIT_TEST_METRICS::default();
-                                    let _ = layout.HitTestTextPosition(char_col_to_utf16(line_str, c0), false, &mut hx0, &mut dy, &mut m);
-                                    let _ = layout.HitTestTextPosition(char_col_to_utf16(line_str, c1), false, &mut hx1, &mut dy, &mut m);
-                                    if hx1 > hx0 {
-                                        rt.FillRectangle(
-                                            &D2D_RECT_F {
-                                                left: (dock_w + GUTTER_W + 6.0 + hx0 - scroll_x).max(dock_w + GUTTER_W),
-                                                top: y + 1.0,
-                                                right: (dock_w + GUTTER_W + 6.0 + hx1 - scroll_x).max(dock_w + GUTTER_W),
-                                                bottom: y + self.line_h - 1.0,
-                                            },
-                                            hb,
-                                        );
+                                    let u0 = byte_to_utf16(line_str, bs);
+                                    let u1 = byte_to_utf16(line_str, be);
+                                    if u1 > u0 {
+                                        let mut metrics_buf = vec![DWRITE_HIT_TEST_METRICS::default(); 8];
+                                        let mut actual = 0u32;
+                                        let _ = layout.HitTestTextRange(u0, u1 - u0, 0.0, 0.0, Some(&mut metrics_buf), &mut actual);
+                                        for m in metrics_buf.iter().take(actual as usize) {
+                                            rt.FillRectangle(
+                                                &D2D_RECT_F {
+                                                    left: (dock_w + GUTTER_W + 6.0 + m.left - scroll_x).max(dock_w + GUTTER_W),
+                                                    top: y + m.top + 1.0,
+                                                    right: (dock_w + GUTTER_W + 6.0 + m.left + m.width - scroll_x).max(dock_w + GUTTER_W),
+                                                    bottom: y + m.top + m.height - 1.0,
+                                                },
+                                                hb,
+                                            );
+                                        }
                                     }
                                     pos = be;
                                 }
@@ -2566,38 +2628,43 @@ impl EditorApp {
                     }
                 }
 
-                // 语法 Token 独立背景色块（如 Highlight2 珊瑚橙底白字）
-                if let Some(ref layout) = layout_opt {
-                    let line_str = &self.tabs[self.active].lines[*li];
-                    if let Some(line_spans) = self.tabs[self.active].spans.get(*li) {
-                        for sp in line_spans {
-                            let idx = sp.color.clamp(0, 63) as usize;
-                            if let Some(tbg) = self.theme.tokens[idx].bg {
-                                let u0 = byte_to_utf16(line_str, sp.start);
-                                let u1 = byte_to_utf16(line_str, sp.end);
-                                if u1 > u0 {
-                                    if let Some(ref tbb) = mk_brush(tbg) {
-                                        let mut metrics_buf = vec![DWRITE_HIT_TEST_METRICS::default(); 16];
-                                        let mut actual = 0u32;
-                                        let _ = layout.HitTestTextRange(u0, u1 - u0, 0.0, 0.0, Some(&mut metrics_buf), &mut actual);
-                                        for m in metrics_buf.iter().take(actual as usize) {
-                                            let l = (dock_w + GUTTER_W + 6.0 + m.left - scroll_x).max(dock_w + GUTTER_W);
-                                            let r = (dock_w + GUTTER_W + 6.0 + m.left + m.width - scroll_x).max(dock_w + GUTTER_W);
-                                            if r > l {
-                                                rt.FillRectangle(
-                                                    &D2D_RECT_F {
-                                                        left: l - 0.5,
-                                                        top: y + m.top + 1.0,
-                                                        right: r + 0.5,
-                                                        bottom: y + m.top + m.height - 1.0,
-                                                    },
-                                                    tbb,
-                                                );
-                                            }
-                                        }
-                                    }
-                                }
+                // 选区背景（紧贴文本绘制之前，确保深蓝底压在当前行与所有彩色块之上）
+                if has_sel && *li >= sel_start.line && *li <= sel_end.line {
+                    if let (Some(ref layout), Some(ref sb)) = (layout_opt, &b_sel) {
+                        let line_str = &self.tabs[self.active].lines[*li];
+                        let c0 = if *li == sel_start.line { sel_start.col } else { 0 };
+                        let c1 = if *li == sel_end.line {
+                            sel_end.col
+                        } else {
+                            line_str.chars().count()
+                        };
+                        let u0 = char_col_to_utf16(line_str, c0);
+                        let u1 = char_col_to_utf16(line_str, c1);
+                        if u1 > u0 {
+                            let mut metrics_buf = vec![DWRITE_HIT_TEST_METRICS::default(); 32];
+                            let mut actual = 0u32;
+                            let _ = layout.HitTestTextRange(u0, u1 - u0, 0.0, 0.0, Some(&mut metrics_buf), &mut actual);
+                            for m in metrics_buf.iter().take(actual as usize) {
+                                rt.FillRectangle(
+                                    &D2D_RECT_F {
+                                        left: (dock_w + GUTTER_W + 6.0 + m.left - scroll_x).max(dock_w + GUTTER_W),
+                                        top: y + m.top,
+                                        right: (dock_w + GUTTER_W + 6.0 + m.left + m.width - scroll_x).max(dock_w + GUTTER_W),
+                                        bottom: y + m.top + m.height,
+                                    },
+                                    sb,
+                                );
                             }
+                        } else if *li != sel_end.line {
+                            rt.FillRectangle(
+                                &D2D_RECT_F {
+                                    left: dock_w + GUTTER_W + 6.0,
+                                    top: y,
+                                    right: dock_w + GUTTER_W + 14.0,
+                                    bottom: y + self.line_h,
+                                },
+                                sb,
+                            );
                         }
                     }
                 }
@@ -4934,7 +5001,7 @@ impl EditorApp {
                 rfd::MessageDialog::new()
                     .set_title("关于 MiniEdit")
                     .set_description(
-                        "MiniEdit 2.2.1（原生 Win32 + DirectWrite 版）\n\n\
+                        "MiniEdit 2.2.2（原生 Win32 + DirectWrite 版）\n\n\
                          轻量级独立桌面代码编辑器，直接解释 syntax/*.mac 与 theme/*.ini 规则文件。\n\
                          支持原生多色矢量图标主工具条、Markdown 专属格式工具栏与内置分屏实时预览、标题/代码折叠、双滚动条、设置弹窗、Git 面板与冲突解决、宏录制、8 色标记、列块编辑与 HTML/打印导出。",
                     )
@@ -6268,7 +6335,7 @@ fn main() {
         let w = ws.width.unwrap_or(1180.0) as i32;
         let h = ws.height.unwrap_or(760.0) as i32;
 
-        let title = to_wide("MiniEdit 2.2.1");
+        let title = to_wide("MiniEdit 2.2.2");
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             class_name,

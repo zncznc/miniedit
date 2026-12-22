@@ -236,18 +236,16 @@ pub fn build_theme(name: &str, ini_text: &str, color_table: &HashMap<i32, String
         Rgb::from_hex("#d5dae2").unwrap()
     };
 
-    let sel_bg_raw = pick(
+    let sel_bg = pick(
         "Selection",
         true,
-        Rgb::from_hex(if dark { "#264f78" } else { "#b8d8ff" }).unwrap(),
+        Rgb::from_hex(if dark { "#264f78" } else { "#000080" }).unwrap(),
     );
-    // 浅色主题下若主题里的 Selection 背景太暗，会导致深色/彩色语法文字看不清，自动调亮为柔和浅蓝
-    let sel_bg = if !dark && sel_bg_raw.luminance() < 0.65 {
-        Rgb::from_hex("#b8d8ff").unwrap()
-    } else if dark && sel_bg_raw.luminance() > 0.55 {
-        Rgb::from_hex("#264f78").unwrap()
+    let sel_fg_raw = pick("Selection", false, Rgb::from_hex("#ffffff").unwrap());
+    let sel_fg = if (sel_bg.luminance() - sel_fg_raw.luminance()).abs() < 0.25 {
+        Rgb::from_hex(if sel_bg.luminance() < 0.5 { "#ffffff" } else { "#000000" }).unwrap()
     } else {
-        sel_bg_raw
+        sel_fg_raw
     };
 
     let def_hl = default_highlights(dark);
@@ -284,7 +282,7 @@ pub fn build_theme(name: &str, ini_text: &str, color_table: &HashMap<i32, String
         ),
         caret,
         sel_bg,
-        sel_fg: pick("Selection", false, fg),
+        sel_fg,
         found: pick("Found", true, Rgb::from_hex("#cd853f").unwrap()),
         guide: if dark {
             Rgb { r: 1.0, g: 1.0, b: 1.0, a: 0.08 }
@@ -312,6 +310,7 @@ mod tests {
         let ini = r#"
 [Theme]
 Default=#FFFFFF,#000000
+Selection=#000080,#FFFFFF
 Highlight2=#FF8040,#FFFFFF
 Comment1=#FFFFFF,#008000
 Url=#FFFFFF,#008080
@@ -333,5 +332,8 @@ Comment1=1
         assert!(th.tokens[1].bg.is_none(), "Same-as-default bg should collapse to None");
         assert!(th.tokens[1].bold);
         assert!(th.tokens[7].underline);
+        // 浅色主题保留主题原始深蓝选区背景与纯白前景色
+        assert!(th.sel_bg.r < 0.05 && th.sel_bg.g < 0.05 && th.sel_bg.b > 0.45);
+        assert!(th.sel_fg.r > 0.95 && th.sel_fg.g > 0.95 && th.sel_fg.b > 0.95);
     }
 }

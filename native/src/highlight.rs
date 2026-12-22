@@ -190,7 +190,33 @@ pub fn tokenize_line<'a>(
             };
             if it.captures.is_empty() {
                 if let Some((start_at, end_at)) = find_sticky(re, line, i) {
-                    set_color(it.color, start_at, &mut cur_color, &mut cur_start, &mut spans);
+                    // 粗体/粗斜体/斜体（COLOR_HIGHLIGHT2/3/4）内部嵌套 `行内代码` 时，
+                    // 将成对反引号片段透出为 COLOR_COMMENT1 (1)，保留前后橙底白字。
+                    let slice = &line[start_at..end_at];
+                    if matches!(it.color, 21 | 22 | 23) && slice.contains('`') {
+                        let mut seg = 0usize;
+                        while seg < slice.len() {
+                            if let Some(rel_open) = slice[seg..].find('`') {
+                                let open_pos = seg + rel_open;
+                                if let Some(rel_close) = slice[open_pos + 1..].find('`') {
+                                    let close_end = open_pos + 1 + rel_close + 1;
+                                    if open_pos > seg {
+                                        set_color(it.color, start_at + seg, &mut cur_color, &mut cur_start, &mut spans);
+                                    }
+                                    set_color(1, start_at + open_pos, &mut cur_color, &mut cur_start, &mut spans);
+                                    set_color(it.color, start_at + close_end, &mut cur_color, &mut cur_start, &mut spans);
+                                    seg = close_end;
+                                    continue;
+                                }
+                            }
+                            break;
+                        }
+                        if seg == 0 {
+                            set_color(it.color, start_at, &mut cur_color, &mut cur_start, &mut spans);
+                        }
+                    } else {
+                        set_color(it.color, start_at, &mut cur_color, &mut cur_start, &mut spans);
+                    }
                     i = end_at;
                     set_color(here.color, i, &mut cur_color, &mut cur_start, &mut spans);
                     handled = true;
@@ -335,6 +361,7 @@ mod tests {
             "".to_string(),
             "## After Table".to_string(),
             "- **list bold** and `inline`".to_string(),
+            "正文 **含 `AGENTS.md` 粗体** 结束".to_string(),
         ];
         let got = highlight_lines(&lines, &compiled, 100);
         // 表格后的 ## 标题应为 COLOR_WORD1 (16)
@@ -356,6 +383,19 @@ mod tests {
             got[6].iter().any(|s| s.color == 1 && s.start == c_pos),
             "list inline code should get COLOR_COMMENT1, got {:?}",
             got[6]
+        );
+        // 粗体内嵌 `AGENTS.md` 应透出为 COLOR_COMMENT1 (1)，前后保持 COLOR_HIGHLIGHT2 (21)
+        let line7 = &lines[7];
+        let inner_pos = line7.find("`AGENTS.md`").unwrap();
+        assert!(
+            got[7].iter().any(|s| s.color == 1 && s.start == inner_pos),
+            "nested inline code inside bold should get COLOR_COMMENT1, got {:?}",
+            got[7]
+        );
+        assert!(
+            got[7].iter().any(|s| s.color == 21 && s.end == inner_pos),
+            "bold prefix before nested code should stay COLOR_HIGHLIGHT2, got {:?}",
+            got[7]
         );
     }
 }
