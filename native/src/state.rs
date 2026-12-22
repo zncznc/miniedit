@@ -13,10 +13,20 @@ pub struct WindowState {
     pub maximized: bool,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct State {
     #[serde(default)]
     pub theme: String,
+    #[serde(default)]
+    pub dark_theme: String,
+    #[serde(default)]
+    pub light_theme: String,
+    #[serde(default = "default_true")]
+    pub grayscale_aa: bool,
     #[serde(default)]
     pub window: Option<WindowState>,
     #[serde(default)]
@@ -31,6 +41,9 @@ impl Default for State {
     fn default() -> Self {
         State {
             theme: String::new(),
+            dark_theme: String::new(),
+            light_theme: String::new(),
+            grayscale_aa: true,
             window: None,
             recent: Vec::new(),
             last_dir: String::new(),
@@ -64,6 +77,12 @@ impl State {
             #[serde(default)]
             theme: String,
             #[serde(default)]
+            dark_theme: String,
+            #[serde(default)]
+            light_theme: String,
+            #[serde(default = "default_true")]
+            grayscale_aa: bool,
+            #[serde(default)]
             window: Option<WindowState>,
             #[serde(default)]
             recent: Vec<String>,
@@ -75,6 +94,9 @@ impl State {
         match serde_json::from_str::<Raw>(&text) {
             Ok(raw) => State {
                 theme: raw.theme,
+                dark_theme: raw.dark_theme,
+                light_theme: raw.light_theme,
+                grayscale_aa: raw.grayscale_aa,
                 window: raw.window,
                 recent: raw.recent,
                 last_dir: raw.last_dir,
@@ -89,6 +111,9 @@ impl State {
         let _ = std::fs::create_dir_all(&dir);
         let payload = serde_json::json!({
             "theme": self.theme,
+            "darkTheme": self.dark_theme,
+            "lightTheme": self.light_theme,
+            "grayscaleAa": self.grayscale_aa,
             "window": self.window,
             "recent": self.recent,
             "lastDir": self.last_dir,

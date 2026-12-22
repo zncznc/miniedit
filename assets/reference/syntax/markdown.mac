@@ -9,21 +9,33 @@
 '   2013/04/12 Supported code span(```)
 '	2013/08/10 Updated title and links with [][]
 '	2016/09/9  Improved list/tag match
+'	2026/10/07 Added GFM table/strikethrough/image/autolink/task highlight;fence ~~~
 '*******************************************************************************
 Include( ".\const.mac" )
 
 Set mk=CreateParser()
+Set rHtmlBlockComment=mk.CreateRegion( COLOR_COMMENT1, "+<!--+", "+-->+", False )
+mk.AddRegion( rHtmlBlockComment )
 
-Set i_mditem=mk.CreateItem(COLOR_WORD1, "^#{1,6}.*$", False)
+Set i_mditem=mk.CreateItem(COLOR_WORD1, "^#{1,6}(\x20.*|\t.*|$)", False)
 Set i_mdno=mk.CreateItem(COLOR_DEFAULT, "(?<=^\s*)([\*\+\-]|(\d+\.))\s.*$", False)
 i_mdno.Capture 1, COLOR_WORD2
 
+'task list checkbox:marker + [ ]/[x]
+Set i_mdtask=mk.CreateItem(COLOR_DEFAULT, "(?<=^\s*)([\*\+\-]|\d+\.)\x20(\[[xX\x20]\])", False)
+i_mdtask.Capture 1, COLOR_WORD2
+i_mdtask.Capture 2, COLOR_WORD2
+
 Set i_mdistrong=mk.CreateItem(COLOR_HIGHLIGHT3, "(?<!\\)\*\*\*[^\*]+?\*\*\*", False)
-Set i_mdistrong2=mk.CreateItem(COLOR_HIGHLIGHT3, "___[\S\s]+?___", False)
+Set i_mdistrong2=mk.CreateItem(COLOR_HIGHLIGHT3, "\b___[\S\s]+?___\b", False)
 Set i_mdstrong=mk.CreateItem(COLOR_HIGHLIGHT2, "(?<!\\)\*\*[^\*]+?\*\*", False)
-Set i_mdstrong2=mk.CreateItem(COLOR_HIGHLIGHT2, "__[\S\s]+?__", False)
+Set i_mdstrong2=mk.CreateItem(COLOR_HIGHLIGHT2, "\b__[\S\s]+?__\b", False)
 Set i_mditalic=mk.CreateItem(COLOR_HIGHLIGHT4, "(?<!\\|\*)\*[^\*]+?\*", False)
-Set i_mditalic2=mk.CreateItem(COLOR_HIGHLIGHT4, "_[\S\s]+?_", False)
+Set i_mditalic2=mk.CreateItem(COLOR_HIGHLIGHT4, "\b_[\S\s]+?_\b", False)
+
+'GFM strikethrough
+Set i_mddel=mk.CreateItem(COLOR_HIGHLIGHT5, "(?<!\\)~~[^~]+?~~", False)
+
 Set i_mdlink=mk.CreateItem(COLOR_DEFAULT, "\[(.+?)\]:(.*)", False)
 i_mdlink.Capture 1, COLOR_WORD1
 i_mdlink.Capture 2, COLOR_URL
@@ -36,20 +48,49 @@ Set i_mdlink3=mk.CreateItem(COLOR_DEFAULT, "\[(.+?)\]\[(.+)\]", False)
 i_mdlink3.Capture 1, COLOR_WORD1
 i_mdlink3.Capture 2, COLOR_URL
 
-Set r_mdtitle=mk.CreateRegion(COLOR_WORD1, "^===={0,20}", "$", False, True)
+'inline image ![alt](url)
+Set i_mdimage=mk.CreateItem(COLOR_DEFAULT, "\!\[(.*?)\]\((.*?)\)", False)
+i_mdimage.Capture 1, COLOR_WORD1
+i_mdimage.Capture 2, COLOR_URL
+
+'autolink <scheme://...>
+Set i_mdauto=mk.CreateItem(COLOR_URL, "<(https?|ftp)://[^ >]+>", False)
+
+Set r_mdtitle=mk.CreateRegion(COLOR_WORD1, "^=+", "$", False, True)
 
 Set r_mdline1=mk.CreateRegion(COLOR_HIGHLIGHT2, "\*\x20\*\x20\*", "$", False, True)
 Set r_mdline2=mk.CreateRegion(COLOR_HIGHLIGHT2, "-\x20-\x20-", "$", False, True)
 Set r_mdline3=mk.CreateRegion(COLOR_HIGHLIGHT2, "---", "$", False, True)
 Set r_mdline4=mk.CreateRegion(COLOR_HIGHLIGHT2, "^\*\*\*$", "$", False, True)
 
-Set i_list=mk.CreateItem(COLOR_DEFAULT, "(?<=^\s*)(\*)\s.*$", False)
-i_list.Capture 1, COLOR_WORD2
-
 Set r_mdquote=mk.CreateRegion(COLOR_COMMENT2, "^\s*>", "^$", False)
 Set r_mdcode=mk.CreateRegion(COLOR_COMMENT1, "(?<=^(\x20{4}|\t)).", "^(?!\x20{4})", False)
 Set i_mdcodeline=mk.CreateItem(COLOR_COMMENT1, "`.+?`", False)
-Set r_mdcodeblock=mk.CreateRegion(COLOR_COMMENT2, "^```", "^```", False)
+Set r_mdcodeblock=mk.CreateRegion(COLOR_COMMENT2, "^(```|~~~)", "^(```|~~~)", False)
+r_mdcodeblock.Name="md.codeblock"
+
+'GFM pipe table:starts at a | line,closes at the next non-| line;
+'cells keep default color,structure(delim row/pipes)gets COLOR_WORD2
+Set r_mdtable=mk.CreateRegion(COLOR_DEFAULT, "^\s*\|", "^(?!\s*\|)", False)
+r_mdtable.Name="md.table"
+Set i_mddelim=mk.CreateItem(COLOR_WORD2, "^(?=.*\|)(?=.*-)[\x20\t:|\-]+$", False)
+Set i_mdpipe=mk.CreateItem(COLOR_WORD2, "\|", False)
+r_mdtable.AddItem( i_mdpipe )
+r_mdtable.AddItem( i_mddelim )
+'re-enable inline styles inside cells
+r_mdtable.AddItem( i_mditalic2 )
+r_mdtable.AddItem( i_mdstrong2 )
+r_mdtable.AddItem( i_mdistrong2 )
+r_mdtable.AddItem( i_mditalic )
+r_mdtable.AddItem( i_mdstrong )
+r_mdtable.AddItem( i_mdistrong )
+r_mdtable.AddItem( i_mddel )
+r_mdtable.AddItem( i_mdcodeline )
+r_mdtable.AddItem( i_mdlink )
+r_mdtable.AddItem( i_mdlink2 )
+r_mdtable.AddItem( i_mdlink3 )
+r_mdtable.AddItem( i_mdimage )
+r_mdtable.AddItem( i_mdauto )
 
 'simple tag match
 Set i_tag=mk.CreateItem(COLOR_TAG, "<[/!]?(\w+)\s*(.*?)>", False)
@@ -64,9 +105,11 @@ mk.AddItem( mk.CreateItem(COLOR_HIGHLIGHT1, "(?<!\\)\\[^\\]", False) )
 
 mk.AddItem( i_mditem )
 mk.AddItem( i_mdno )
+mk.AddItem( i_mdtask )
 mk.AddItem( i_mdlink )
 mk.AddItem( i_mdlink2 )
 mk.AddItem( i_mdlink3 )
+mk.AddItem( i_mdimage )
 
 mk.AddItem( i_mditalic2 )
 mk.AddItem( i_mdstrong2 )
@@ -77,17 +120,19 @@ mk.AddRegion( r_mdline4 )
 mk.AddItem( i_mditalic )
 mk.AddItem( i_mdstrong )
 mk.AddItem( i_mdistrong )
+mk.AddItem( i_mddel )
+mk.AddItem( i_mdauto )
 
 mk.AddRegion( r_mdline1 )
 mk.AddRegion( r_mdline2 )
 mk.AddRegion( r_mdline3 )
 
-mk.AddItem( i_list )
 mk.AddItem( i_tag )
 
 mk.AddRegion( r_mdquote )
 mk.AddRegion( r_mdcode )
 mk.AddRegion( r_mdcodeblock )
+mk.AddRegion( r_mdtable )
 mk.AddItem( i_mdcodeline )
 mk.AddRegion( r_mdtitle )
 

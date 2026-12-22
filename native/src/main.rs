@@ -6,6 +6,7 @@ mod diff;
 mod doc;
 mod dock;
 mod fold;
+mod git;
 mod highlight;
 mod mac;
 mod menu;
@@ -31,7 +32,7 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1RenderTarget,
     ID2D1SolidColorBrush, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
     D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES,
-    D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE,
+    D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
@@ -152,6 +153,7 @@ struct FindWidgets {
     goto_mode: bool,
     find_in_files_mode: bool,
     goto_anything_mode: bool,
+    git_commit_mode: bool,
     find_edit: HWND,
     repl_edit: HWND,
     btn_prev: HWND,
@@ -171,6 +173,7 @@ impl Default for FindWidgets {
             goto_mode: false,
             find_in_files_mode: false,
             goto_anything_mode: false,
+            git_commit_mode: false,
             find_edit: HWND::default(),
             repl_edit: HWND::default(),
             btn_prev: HWND::default(),
@@ -182,6 +185,13 @@ impl Default for FindWidgets {
             btn_close: HWND::default(),
         }
     }
+}
+
+#[derive(Clone, Debug)]
+enum GitDockRow {
+    Header(String),
+    File(git::GitFileStatus),
+    Commit(String),
 }
 
 struct EditorApp {
@@ -230,6 +240,9 @@ struct EditorApp {
     plus_rect: (f32, f32),
     find: FindWidgets,
     ui_font: HFONT,
+    git_state: git::GitRepoState,
+    git_selected_file: Option<git::GitFileStatus>,
+    git_rows: Vec<GitDockRow>,
 }
 
 impl EditorApp {
@@ -245,8 +258,8 @@ impl EditorApp {
 
         let theme_name = if !app_state.theme.is_empty() && bundle.theme_files.contains_key(&app_state.theme) {
             app_state.theme.clone()
-        } else if bundle.theme_files.contains_key("Default.ini") {
-            "Default.ini".to_string()
+        } else if bundle.theme_files.contains_key("EverEdit.ini") {
+            "EverEdit.ini".to_string()
         } else {
             bundle.theme_names.first().cloned().unwrap_or_default()
         };
@@ -352,6 +365,9 @@ impl EditorApp {
             plus_rect: (0.0, 0.0),
             find: FindWidgets::default(),
             ui_font,
+            git_state: git::GitRepoState::default(),
+            git_selected_file: None,
+            git_rows: Vec::new(),
         };
 
         app.init_find_bar();
@@ -424,9 +440,14 @@ impl EditorApp {
 
         let y = (if self.focus_mode { 0.0 } else { TAB_BAR_H }) + 6.0;
         let mut x = 10.0;
-        let single_input = self.find.goto_mode || self.find.find_in_files_mode || self.find.goto_anything_mode;
+        let single_input = self.find.goto_mode
+            || self.find.find_in_files_mode
+            || self.find.goto_anything_mode
+            || self.find.git_commit_mode;
         let ew = if self.find.goto_mode {
             140.0
+        } else if self.find.git_commit_mode {
+            340.0
         } else if single_input {
             280.0
         } else {
@@ -457,6 +478,8 @@ impl EditorApp {
                 "跳转"
             } else if self.find.find_in_files_mode {
                 "目录查找"
+            } else if self.find.git_commit_mode {
+                "提交"
             } else {
                 "下一个"
             };
@@ -478,7 +501,7 @@ impl EditorApp {
                 show(self.find.btn_repl_all, false);
             }
 
-            if !self.find.goto_mode && !self.find.goto_anything_mode {
+            if !self.find.goto_mode && !self.find.goto_anything_mode && !self.find.git_commit_mode {
                 let _ = MoveWindow(self.find.chk_case, px(x), px(y + 1.0), px(88.0), px(22.0), true);
                 show(self.find.chk_case, true);
                 x += 92.0;
@@ -505,6 +528,7 @@ impl EditorApp {
         self.find.goto_mode = false;
         self.find.find_in_files_mode = false;
         self.find.goto_anything_mode = false;
+        self.find.git_commit_mode = false;
         self.find.replace_mode = replace;
         let sel = self.doc().selected_text();
         if !sel.is_empty() && !sel.contains('\n') {
@@ -525,6 +549,7 @@ impl EditorApp {
         self.find.goto_mode = true;
         self.find.find_in_files_mode = false;
         self.find.goto_anything_mode = false;
+        self.find.git_commit_mode = false;
         self.find.replace_mode = false;
         let cur = to_wide(&(self.doc().caret.line + 1).to_string());
         unsafe {
@@ -543,6 +568,7 @@ impl EditorApp {
         self.find.goto_mode = false;
         self.find.find_in_files_mode = true;
         self.find.goto_anything_mode = false;
+        self.find.git_commit_mode = false;
         self.find.replace_mode = false;
         let sel = self.doc().selected_text();
         if !sel.is_empty() && !sel.contains('\n') {
@@ -563,6 +589,25 @@ impl EditorApp {
         self.find.goto_mode = false;
         self.find.find_in_files_mode = false;
         self.find.goto_anything_mode = true;
+        self.find.git_commit_mode = false;
+        self.find.replace_mode = false;
+        unsafe {
+            let w = to_wide("");
+            let _ = SetWindowTextW(self.find.find_edit, PCWSTR(w.as_ptr()));
+        }
+        self.layout_find_bar();
+        unsafe {
+            let _ = SetFocus(self.find.find_edit);
+        }
+        self.redraw();
+    }
+
+    fn show_git_commit_bar(&mut self) {
+        self.find.visible = true;
+        self.find.goto_mode = false;
+        self.find.find_in_files_mode = false;
+        self.find.goto_anything_mode = false;
+        self.find.git_commit_mode = true;
         self.find.replace_mode = false;
         unsafe {
             let w = to_wide("");
@@ -865,6 +910,272 @@ impl EditorApp {
         }
     }
 
+    fn git_base_dir(&self) -> PathBuf {
+        if let Some(ref w) = self.workspace_dir {
+            w.clone()
+        } else if let Some(ref p) = self.doc().path {
+            Path::new(p).parent().unwrap_or(Path::new(".")).to_path_buf()
+        } else {
+            std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+        }
+    }
+
+    fn refresh_git(&mut self) {
+        let dir = self.git_base_dir();
+        self.git_state = git::load_status(&dir);
+        self.git_rows.clear();
+        if let Some(ref err) = self.git_state.error {
+            self.git_rows.push(GitDockRow::Header(err.clone()));
+            return;
+        }
+        let br = if self.git_state.branch.is_empty() {
+            "HEAD".to_string()
+        } else {
+            self.git_state.branch.clone()
+        };
+        self.git_rows.push(GitDockRow::Header(format!("⎇ {}  [点击刷新]", br)));
+        let conflicts: Vec<_> = self.git_state.files.iter().filter(|f| f.conflict).cloned().collect();
+        let staged: Vec<_> = self.git_state.files.iter().filter(|f| f.staged && !f.conflict).cloned().collect();
+        let changes: Vec<_> = self.git_state.files.iter().filter(|f| !f.staged && !f.conflict && !f.untracked).cloned().collect();
+        let untracked: Vec<_> = self.git_state.files.iter().filter(|f| f.untracked).cloned().collect();
+        if !conflicts.is_empty() {
+            self.git_rows.push(GitDockRow::Header(format!("冲突 ({})", conflicts.len())));
+            for f in conflicts {
+                self.git_rows.push(GitDockRow::File(f));
+            }
+        }
+        if !staged.is_empty() {
+            self.git_rows.push(GitDockRow::Header(format!("已暂存 ({})", staged.len())));
+            for f in staged {
+                self.git_rows.push(GitDockRow::File(f));
+            }
+        }
+        if !changes.is_empty() {
+            self.git_rows.push(GitDockRow::Header(format!("更改 ({})", changes.len())));
+            for f in changes {
+                self.git_rows.push(GitDockRow::File(f));
+            }
+        }
+        if !untracked.is_empty() {
+            self.git_rows.push(GitDockRow::Header(format!("未跟踪 ({})", untracked.len())));
+            for f in untracked {
+                self.git_rows.push(GitDockRow::File(f));
+            }
+        }
+        if self.git_state.files.is_empty() {
+            self.git_rows.push(GitDockRow::Header("  (工作区干净)".to_string()));
+        }
+        if !self.git_state.recent_commits.is_empty() {
+            self.git_rows.push(GitDockRow::Header("最近提交".to_string()));
+            for c in &self.git_state.recent_commits {
+                self.git_rows.push(GitDockRow::Commit(c.clone()));
+            }
+        }
+    }
+
+    fn execute_git_commit_from_bar(&mut self, msg: &str) {
+        let Some(root) = self.git_state.root.clone().or_else(|| git::find_repo_root(&self.git_base_dir())) else {
+            rfd::MessageDialog::new()
+                .set_title("Git 提交")
+                .set_description("当前目录不是 Git 仓库。")
+                .show();
+            return;
+        };
+        match git::commit(&root, msg, false) {
+            Ok(out) => {
+                self.hide_find_bar();
+                self.refresh_git();
+                self.redraw();
+                let desc = if out.trim().is_empty() { "提交完成。" } else { out.trim() };
+                rfd::MessageDialog::new().set_title("Git 提交成功").set_description(desc).show();
+            }
+            Err(e) => {
+                rfd::MessageDialog::new()
+                    .set_title("Git 提交失败")
+                    .set_description(&e)
+                    .set_level(rfd::MessageLevel::Warning)
+                    .show();
+            }
+        }
+    }
+
+    fn reload_active_with_encoding(&mut self, enc: &str) {
+        let Some(p) = self.doc().path.clone() else {
+            rfd::MessageDialog::new()
+                .set_title("指定编码加载")
+                .set_description("当前文档尚未保存到磁盘，无法重新加载。")
+                .show();
+            return;
+        };
+        let Ok(bytes) = std::fs::read(&p) else {
+            rfd::MessageDialog::new()
+                .set_title("指定编码加载")
+                .set_description("无法读取文件。")
+                .set_level(rfd::MessageLevel::Error)
+                .show();
+            return;
+        };
+        let decoded = text::decode_as(&bytes, enc);
+        let eol = text::detect_eol(&decoded);
+        let title = self.doc().title.clone();
+        let scroll_y = self.doc().scroll_y;
+        let mut doc = Document::from_text(&title, Some(p), &decoded, enc, eol, &self.bundle);
+        doc.scroll_y = scroll_y;
+        self.tabs[self.active] = doc;
+        self.update_title();
+        self.redraw();
+    }
+
+    fn toggle_dark_theme(&mut self) {
+        let target = if self.theme.dark {
+            let preferred = if !self.app_state.light_theme.is_empty()
+                && self.bundle.theme_files.contains_key(&self.app_state.light_theme)
+            {
+                self.app_state.light_theme.clone()
+            } else if self.bundle.theme_files.contains_key("EverEdit.ini") {
+                "EverEdit.ini".to_string()
+            } else {
+                self.bundle.theme_names.first().cloned().unwrap_or_default()
+            };
+            self.app_state.dark_theme = self.theme.name.clone();
+            preferred
+        } else {
+            let preferred = if !self.app_state.dark_theme.is_empty()
+                && self.bundle.theme_files.contains_key(&self.app_state.dark_theme)
+            {
+                self.app_state.dark_theme.clone()
+            } else if self.bundle.theme_files.contains_key("MiniEdit_Dark.ini") {
+                "MiniEdit_Dark.ini".to_string()
+            } else if self.bundle.theme_files.contains_key("Monokai.ini") {
+                "Monokai.ini".to_string()
+            } else {
+                self.bundle.theme_names.first().cloned().unwrap_or_default()
+            };
+            self.app_state.light_theme = self.theme.name.clone();
+            preferred
+        };
+        if !target.is_empty() {
+            self.theme = self.bundle.load_theme(&target);
+            self.app_state.theme = target;
+            self.app_state.save();
+            self.redraw();
+        }
+    }
+
+    fn open_diff_dialog(&mut self, opt: diff::DiffOptions) {
+        if let Some(other) = rfd::FileDialog::new().set_title("选择要对比的文件").pick_file() {
+            if let Ok(bytes) = std::fs::read(&other) {
+                let det = text::detect(&bytes);
+                let b_lines: Vec<String> = det
+                    .text
+                    .replace("\r\n", "\n")
+                    .split('\n')
+                    .map(|s| s.to_string())
+                    .collect();
+                let d_lines = diff::diff_lines_with_options(&self.doc().lines, &b_lines, &opt);
+                let diff_text = d_lines.join("\n");
+                let name = format!(
+                    "Diff: {} vs {}",
+                    self.doc().title,
+                    other.file_name().unwrap_or_default().to_string_lossy()
+                );
+                let mut d = Document::from_text(&name, None, &diff_text, "utf-8", "LF", &self.bundle);
+                d.read_only = true;
+                self.tabs.push(d);
+                self.active = self.tabs.len() - 1;
+                self.update_title();
+                self.redraw();
+            }
+        }
+    }
+
+    fn apply_json_transform<F>(&mut self, op: F)
+    where
+        F: FnOnce(&str) -> Result<String, String>,
+    {
+        let has_sel = self.doc().has_selection();
+        let input = if has_sel {
+            self.doc().selected_text()
+        } else {
+            self.doc().full_text()
+        };
+        match op(&input) {
+            Ok(out) => {
+                let now = now_ms();
+                if has_sel {
+                    let (s, _) = self.doc().selection_range();
+                    self.doc_mut().insert_str(&out, now, true);
+                    self.doc_mut().anchor = s;
+                } else {
+                    self.doc_mut().select_all();
+                    self.doc_mut().insert_str(&out, now, true);
+                    self.doc_mut().move_caret(Pos { line: 0, col: 0 }, false);
+                }
+                self.ensure_caret_visible();
+                self.update_title();
+                self.redraw();
+            }
+            Err(e) => {
+                rfd::MessageDialog::new()
+                    .set_title("JSON 工具提示")
+                    .set_description(&e)
+                    .set_level(rfd::MessageLevel::Warning)
+                    .show();
+            }
+        }
+    }
+
+    fn resolve_conflict_action(&mut self, choice: git::ConflictChoice, all: bool) {
+        let now = now_ms();
+        let lines = self.doc().lines.clone();
+        if all {
+            let (new_lines, count) = git::resolve_all_conflicts(&lines, choice);
+            if count == 0 {
+                rfd::MessageDialog::new()
+                    .set_title("解决冲突")
+                    .set_description("文件中没有检测到 <<< / === / >>> 冲突标记。")
+                    .show();
+                return;
+            }
+            let text = new_lines.join("\n");
+            self.doc_mut().select_all();
+            self.doc_mut().insert_str(&text, now, true);
+            self.doc_mut().move_caret(Pos { line: 0, col: 0 }, false);
+            self.ensure_caret_visible();
+            self.update_title();
+            self.redraw();
+            rfd::MessageDialog::new()
+                .set_title("解决冲突")
+                .set_description(&format!("已解决全部 {} 处合并冲突。", count))
+                .show();
+            return;
+        }
+        let blocks = git::scan_conflicts(&lines);
+        if blocks.is_empty() {
+            rfd::MessageDialog::new()
+                .set_title("解决冲突")
+                .set_description("文件中没有检测到冲突标记。")
+                .show();
+            return;
+        }
+        let cur_line = self.doc().caret.line;
+        let block = blocks
+            .iter()
+            .find(|b| cur_line >= b.start && cur_line <= b.end)
+            .or_else(|| blocks.iter().find(|b| b.start >= cur_line))
+            .unwrap_or(&blocks[0]);
+        let target_line = block.start;
+        let new_lines = git::resolve_conflict(&lines, block, choice);
+        let text = new_lines.join("\n");
+        self.doc_mut().select_all();
+        self.doc_mut().insert_str(&text, now, true);
+        let safe_line = target_line.min(self.doc().lines.len().saturating_sub(1));
+        self.doc_mut().move_caret(Pos { line: safe_line, col: 0 }, false);
+        self.ensure_caret_visible();
+        self.update_title();
+        self.redraw();
+    }
+
     fn open_workspace_dialog(&mut self) {
         if let Some(dir) = rfd::FileDialog::new().set_title("选择工作区文件夹").pick_folder() {
             self.workspace_dir = Some(dir);
@@ -872,6 +1183,7 @@ impl EditorApp {
             self.dock_tab = dock::DockTab::Files;
             self.dock_scroll = 0.0;
             self.refresh_tree();
+            self.refresh_git();
             self.redraw();
         }
     }
@@ -1292,6 +1604,12 @@ impl EditorApp {
         }
 
         unsafe {
+            let aa = if self.theme.dark && self.app_state.grayscale_aa {
+                D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE
+            } else {
+                D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE
+            };
+            rt.SetTextAntialiasMode(aa);
             rt.BeginDraw();
             rt.Clear(Some(&c_color(self.theme.bg)));
 
@@ -1676,8 +1994,9 @@ impl EditorApp {
                     ("大纲", dock::DockTab::Outline),
                     ("书签", dock::DockTab::Bookmarks),
                     ("片段", dock::DockTab::Snippets),
+                    ("Git", dock::DockTab::Git),
                 ];
-                let bw = dock_w / 5.0;
+                let bw = dock_w / 6.0;
                 for (i, (lbl, kind)) in labels.iter().enumerate() {
                     let bx = i as f32 * bw;
                     if self.dock_tab == *kind {
@@ -1690,7 +2009,7 @@ impl EditorApp {
                         rt.DrawText(
                             &wlbl[..wlbl.len() - 1],
                             &self.ui_fmt,
-                            &D2D_RECT_F { left: bx + 6.0, top: ed_top + 4.0, right: bx + bw - 2.0, bottom: ed_top + 24.0 },
+                            &D2D_RECT_F { left: bx + 4.0, top: ed_top + 4.0, right: bx + bw - 2.0, bottom: ed_top + 24.0 },
                             fg,
                             D2D1_DRAW_TEXT_OPTIONS_CLIP,
                             Default::default(),
@@ -1739,6 +2058,26 @@ impl EditorApp {
                             }
                         }
                     }
+                    dock::DockTab::Git => {
+                        for r in &self.git_rows {
+                            match r {
+                                GitDockRow::Header(h) => rows_txt.push(h.clone()),
+                                GitDockRow::File(f) => {
+                                    let tag = if f.conflict {
+                                        "!"
+                                    } else if f.staged {
+                                        "S"
+                                    } else if f.untracked {
+                                        "?"
+                                    } else {
+                                        &f.status
+                                    };
+                                    rows_txt.push(format!("  [{}] {}", tag, f.path));
+                                }
+                                GitDockRow::Commit(c) => rows_txt.push(format!("  • {}", c)),
+                            }
+                        }
+                    }
                 }
                 if let Some(ref fg) = b_fg {
                     for (idx, txt) in rows_txt.iter().skip(skip).enumerate() {
@@ -1758,8 +2097,12 @@ impl EditorApp {
                     }
                 }
                 rt.PopAxisAlignedClip();
+                if let Some(ref bd) = b_border {
+                    rt.DrawLine(D2D_POINT_2F { x: dock_w, y: ed_top }, D2D_POINT_2F { x: dock_w, y: ed_bottom }, bd, 1.0, None);
+                }
+            }
 
-            // 1.2 右侧垂直滚动条
+            // 1.2 右侧垂直滚动条（独立于停靠侧栏，始终可见）
             if let Some((sb_x, sb_top, thumb_y, thumb_h, _)) = self.vscroll_thumb_rect() {
                 if let Some(ref ch) = b_chrome {
                     rt.FillRectangle(
@@ -1785,10 +2128,6 @@ impl EditorApp {
                         },
                         tb,
                     );
-                }
-            }
-                if let Some(ref bd) = b_border {
-                    rt.DrawLine(D2D_POINT_2F { x: dock_w, y: ed_top }, D2D_POINT_2F { x: dock_w, y: ed_bottom }, bd, 1.0, None);
                 }
             }
 
@@ -1980,7 +2319,7 @@ impl EditorApp {
             if let Some(ref fg) = b_fg {
                 let d = self.doc();
                 let syn = d.syntax_name.strip_suffix(".mac").unwrap_or(&d.syntax_name);
-                let th = self.theme.name.strip_suffix(".ini").unwrap_or(&self.theme.name);
+                let th = menu::theme_display_name(&self.theme.name);
                 let tip = d
                     .word_at(d.caret)
                     .and_then(|(_, _, w)| {
@@ -2528,6 +2867,23 @@ impl EditorApp {
             menu::ID_DOCK_BOOKMARKS => { self.dock_visible = true; self.dock_tab = dock::DockTab::Bookmarks; self.dock_scroll = 0.0; self.redraw(); }
             menu::ID_DOCK_SNIPPETS => { self.dock_visible = true; self.dock_tab = dock::DockTab::Snippets; self.dock_scroll = 0.0; self.redraw(); }
             menu::ID_PANEL_CLOSE => { self.panel_visible = false; self.redraw(); }
+            menu::ID_FILE_RELOAD_UTF8 => self.reload_active_with_encoding("utf-8"),
+            menu::ID_FILE_RELOAD_GBK => self.reload_active_with_encoding("gbk"),
+            menu::ID_FILE_RELOAD_UTF16LE => self.reload_active_with_encoding("utf-16le"),
+            menu::ID_FILE_RELOAD_UTF16BE => self.reload_active_with_encoding("utf-16be"),
+            menu::ID_VIEW_TOGGLE_DARK => self.toggle_dark_theme(),
+            menu::ID_VIEW_GRAYSCALE_AA => {
+                self.app_state.grayscale_aa = !self.app_state.grayscale_aa;
+                self.app_state.save();
+                self.redraw();
+            }
+            menu::ID_DOCK_GIT => {
+                self.dock_visible = true;
+                self.dock_tab = dock::DockTab::Git;
+                self.dock_scroll = 0.0;
+                self.refresh_git();
+                self.redraw();
+            }
             menu::ID_FIND_OPEN => self.show_find_bar(false),
             menu::ID_FIND_REPLACE => self.show_find_bar(true),
             menu::ID_FIND_ALL => {
@@ -2549,6 +2905,10 @@ impl EditorApp {
             menu::ID_FIND_GOTO_LINE => self.show_goto_bar(),
             menu::ID_FIND_NEXT => {
                 let q = Self::widget_text(self.find.find_edit);
+                if self.find.git_commit_mode {
+                    self.execute_git_commit_from_bar(&q);
+                    return;
+                }
                 let cs = self.find_case();
                 let rx = self.find_regex();
                 if q.is_empty() {
@@ -2638,22 +2998,233 @@ impl EditorApp {
                     ))
                     .show();
             }
-            menu::ID_TOOL_DIFF => {
-                if let Some(other) = rfd::FileDialog::new().set_title("选择要对比的文件").pick_file() {
-                    if let Ok(bytes) = std::fs::read(&other) {
-                        let det = text::detect(&bytes);
-                        let b_lines: Vec<String> = det.text.replace("\r\n", "\n").split('\n').map(|s| s.to_string()).collect();
-                        let d_lines = diff::diff_lines(&self.doc().lines, &b_lines);
-                        let diff_text = d_lines.join("\n");
-                        let name = format!("Diff: {} vs {}", self.doc().title, other.file_name().unwrap_or_default().to_string_lossy());
-                        let mut d = Document::from_text(&name, None, &diff_text, "utf-8", "LF", &self.bundle);
-                        d.read_only = true;
-                        self.tabs.push(d);
-                        self.active = self.tabs.len() - 1;
-                        self.update_title();
+            menu::ID_JSON_FORMAT => self.apply_json_transform(tools::json_format),
+            menu::ID_JSON_MINIFY => self.apply_json_transform(tools::json_minify),
+            menu::ID_JSON_SORT => self.apply_json_transform(tools::json_sort_and_format),
+            menu::ID_JSON_VALIDATE => {
+                let input = if self.doc().has_selection() {
+                    self.doc().selected_text()
+                } else {
+                    self.doc().full_text()
+                };
+                let (title, msg, level) = match tools::json_validate(&input) {
+                    Ok(ok) => ("JSON 校验通过", ok, rfd::MessageLevel::Info),
+                    Err(err) => ("JSON 校验失败", err, rfd::MessageLevel::Warning),
+                };
+                rfd::MessageDialog::new()
+                    .set_title(title)
+                    .set_description(&msg)
+                    .set_level(level)
+                    .show();
+            }
+            menu::ID_JSON_ESCAPE => self.apply_json_transform(|s| Ok(tools::json_escape(s))),
+            menu::ID_JSON_UNESCAPE => self.apply_json_transform(tools::json_unescape),
+            menu::ID_MD_FORMAT_TABLE => {
+                let lines = self.doc().lines.clone();
+                let (new_lines, cnt) = tools::markdown_format_tables(&lines);
+                if cnt == 0 {
+                    rfd::MessageDialog::new()
+                        .set_title("格式化 GFM 表格")
+                        .set_description("当前文档未检测到可格式化的 Markdown 表格。")
+                        .show();
+                } else {
+                    let cur = self.doc().caret;
+                    let text = new_lines.join("\n");
+                    self.doc_mut().select_all();
+                    self.doc_mut().insert_str(&text, now, true);
+                    let safe_l = cur.line.min(self.doc().lines.len().saturating_sub(1));
+                    self.doc_mut().move_caret(Pos { line: safe_l, col: 0 }, false);
+                    self.ensure_caret_visible();
+                    self.update_title();
+                    self.redraw();
+                }
+            }
+            menu::ID_MD_INSERT_TABLE => {
+                let skel = tools::markdown_insert_table(3, 3);
+                self.doc_mut().insert_str(&skel, now, true);
+                self.ensure_caret_visible();
+                self.update_title();
+                self.redraw();
+            }
+            menu::ID_MD_TOGGLE_TASK => {
+                let (s, e) = self.doc().selection_range();
+                let lines = self.doc().lines.clone();
+                let new_lines = tools::markdown_toggle_task_lines(&lines, s.line, e.line);
+                let text = new_lines.join("\n");
+                self.doc_mut().select_all();
+                self.doc_mut().insert_str(&text, now, true);
+                self.doc_mut().move_caret(s, false);
+                self.ensure_caret_visible();
+                self.update_title();
+                self.redraw();
+            }
+            menu::ID_MD_HEADING_1 | menu::ID_MD_HEADING_2 | menu::ID_MD_HEADING_3 => {
+                let lv = match id {
+                    menu::ID_MD_HEADING_1 => 1,
+                    menu::ID_MD_HEADING_2 => 2,
+                    _ => 3,
+                };
+                let l = self.doc().caret.line;
+                let updated = tools::markdown_set_heading(&self.doc().lines[l], lv);
+                let end_col = self.doc().lines[l].chars().count();
+                let d = self.doc_mut();
+                d.anchor = Pos { line: l, col: 0 };
+                d.caret = Pos { line: l, col: end_col };
+                d.insert_str(&updated, now, true);
+                self.update_title();
+                self.redraw();
+            }
+            menu::ID_GIT_REFRESH => {
+                self.refresh_git();
+                self.redraw();
+            }
+            menu::ID_GIT_COMMIT => self.show_git_commit_bar(),
+            menu::ID_GIT_PULL => {
+                if let Some(root) = self.git_state.root.clone().or_else(|| git::find_repo_root(&self.git_base_dir())) {
+                    match git::pull_ff(&root) {
+                        Ok(out) => {
+                            self.refresh_git();
+                            self.redraw();
+                            rfd::MessageDialog::new().set_title("Git 拉取").set_description(out.trim()).show();
+                        }
+                        Err(e) => {
+                            rfd::MessageDialog::new().set_title("Git 拉取失败").set_description(&e).set_level(rfd::MessageLevel::Warning).show();
+                        }
+                    }
+                }
+            }
+            menu::ID_GIT_PUSH => {
+                if let Some(root) = self.git_state.root.clone().or_else(|| git::find_repo_root(&self.git_base_dir())) {
+                    match git::push(&root) {
+                        Ok(out) => {
+                            self.refresh_git();
+                            self.redraw();
+                            let msg = if out.trim().is_empty() { "推送成功。" } else { out.trim() };
+                            rfd::MessageDialog::new().set_title("Git 推送").set_description(msg).show();
+                        }
+                        Err(e) => {
+                            rfd::MessageDialog::new().set_title("Git 推送失败").set_description(&e).set_level(rfd::MessageLevel::Warning).show();
+                        }
+                    }
+                }
+            }
+            menu::ID_GIT_LOG => {
+                self.refresh_git();
+                let body = if self.git_state.recent_commits.is_empty() {
+                    "暂无提交记录。".to_string()
+                } else {
+                    self.git_state.recent_commits.join("\n")
+                };
+                rfd::MessageDialog::new().set_title("Git 最近提交日志").set_description(&body).show();
+            }
+            menu::ID_GIT_OPEN => {
+                if let (Some(root), Some(f)) = (self.git_state.root.clone(), self.git_selected_file.clone()) {
+                    let full = root.join(&f.path);
+                    if let Some(s) = full.to_str() {
+                        self.open_path(s);
+                    }
+                }
+            }
+            menu::ID_GIT_DIFF => {
+                if let (Some(root), Some(f)) = (self.git_state.root.clone(), self.git_selected_file.clone()) {
+                    match git::file_diff(&root, &f.path, f.staged) {
+                        Ok(diff_txt) => {
+                            let content = if diff_txt.trim().is_empty() {
+                                "(无差异)".to_string()
+                            } else {
+                                diff_txt
+                            };
+                            let mut d = Document::from_text(&format!("Git Diff: {}", f.path), None, &content, "utf-8", "LF", &self.bundle);
+                            d.read_only = true;
+                            self.tabs.push(d);
+                            self.active = self.tabs.len() - 1;
+                            self.update_title();
+                            self.redraw();
+                        }
+                        Err(e) => {
+                            rfd::MessageDialog::new().set_title("Git Diff 失败").set_description(&e).show();
+                        }
+                    }
+                }
+            }
+            menu::ID_GIT_STAGE => {
+                if let (Some(root), Some(f)) = (self.git_state.root.clone(), self.git_selected_file.clone()) {
+                    if let Err(e) = git::stage_file(&root, &f.path) {
+                        rfd::MessageDialog::new().set_title("暂存失败").set_description(&e).show();
+                    }
+                    self.refresh_git();
+                    self.redraw();
+                }
+            }
+            menu::ID_GIT_UNSTAGE => {
+                if let (Some(root), Some(f)) = (self.git_state.root.clone(), self.git_selected_file.clone()) {
+                    if let Err(e) = git::unstage_file(&root, &f.path) {
+                        rfd::MessageDialog::new().set_title("取消暂存失败").set_description(&e).show();
+                    }
+                    self.refresh_git();
+                    self.redraw();
+                }
+            }
+            menu::ID_GIT_DISCARD => {
+                if let (Some(root), Some(f)) = (self.git_state.root.clone(), self.git_selected_file.clone()) {
+                    let ans = rfd::MessageDialog::new()
+                        .set_title("丢弃更改")
+                        .set_description(&format!("确定丢弃 “{}” 的未暂存更改吗？此操作无法撤销。", f.path))
+                        .set_buttons(rfd::MessageButtons::YesNo)
+                        .show();
+                    if ans == rfd::MessageDialogResult::Yes {
+                        if let Err(e) = git::discard_file(&root, &f.path) {
+                            rfd::MessageDialog::new().set_title("丢弃失败").set_description(&e).show();
+                        }
+                        self.refresh_git();
                         self.redraw();
                     }
                 }
+            }
+            menu::ID_GIT_IGNORE => {
+                if let (Some(root), Some(f)) = (self.git_state.root.clone(), self.git_selected_file.clone()) {
+                    if let Err(e) = git::add_to_gitignore(&root, &f.path) {
+                        rfd::MessageDialog::new().set_title("写入 .gitignore 失败").set_description(&e).show();
+                    }
+                    self.refresh_git();
+                    self.redraw();
+                }
+            }
+            menu::ID_CONFLICT_NEXT => {
+                let blocks = git::scan_conflicts(&self.doc().lines);
+                if blocks.is_empty() {
+                    rfd::MessageDialog::new().set_title("合并冲突").set_description("文件中没有检测到冲突标记。").show();
+                } else {
+                    let cur = self.doc().caret.line;
+                    let target = blocks
+                        .iter()
+                        .find(|b| b.start > cur)
+                        .unwrap_or(&blocks[0]);
+                    self.doc_mut().move_caret(Pos { line: target.start, col: 0 }, false);
+                    self.ensure_caret_visible();
+                    self.redraw();
+                }
+            }
+            menu::ID_CONFLICT_CURRENT => self.resolve_conflict_action(git::ConflictChoice::Current, false),
+            menu::ID_CONFLICT_INCOMING => self.resolve_conflict_action(git::ConflictChoice::Incoming, false),
+            menu::ID_CONFLICT_BOTH => self.resolve_conflict_action(git::ConflictChoice::Both, false),
+            menu::ID_CONFLICT_NEITHER => self.resolve_conflict_action(git::ConflictChoice::Neither, false),
+            menu::ID_CONFLICT_ALL_CURRENT => self.resolve_conflict_action(git::ConflictChoice::Current, true),
+            menu::ID_CONFLICT_ALL_INCOMING => self.resolve_conflict_action(git::ConflictChoice::Incoming, true),
+            menu::ID_TOOL_DIFF => {
+                self.open_diff_dialog(diff::DiffOptions {
+                    inline_diff: true,
+                    ..Default::default()
+                });
+            }
+            menu::ID_TOOL_DIFF_IGNORE_WS => {
+                self.open_diff_dialog(diff::DiffOptions {
+                    ignore_case: true,
+                    ignore_all_ws: true,
+                    ignore_blank_lines: true,
+                    inline_diff: true,
+                    ..Default::default()
+                });
             }
             menu::ID_WIN_CLONE => {
                 let cur = self.doc();
@@ -2737,7 +3308,7 @@ impl EditorApp {
                 rfd::MessageDialog::new()
                     .set_title("关于 MiniEdit")
                     .set_description(
-                        "MiniEdit 2.1.10（原生 Win32 + DirectWrite 版）\n\n\
+                        "MiniEdit 2.1.11（原生 Win32 + DirectWrite 版）\n\n\
                          轻量级独立桌面代码编辑器，直接解释 syntax/*.mac 与 theme/*.ini 规则文件。",
                     )
                     .show();
@@ -2772,6 +3343,7 @@ impl EditorApp {
             match vk {
                 0x26 => { self.handle_command(menu::ID_SEL_ADD_CARET_UP); return true; }
                 0x28 => { self.handle_command(menu::ID_SEL_ADD_CARET_DOWN); return true; }
+                0x44 => { self.handle_command(menu::ID_VIEW_TOGGLE_DARK); return true; } // Ctrl+Alt+D
                 _ => {}
             }
         }
@@ -2779,6 +3351,7 @@ impl EditorApp {
         if ctrl && !alt {
             if vk <= 0xFF {
                 match vk as u8 {
+                    b'G' if shift => { self.handle_command(menu::ID_DOCK_GIT); return true; }
                     b'L' if shift => { self.handle_command(menu::ID_SEL_SPLIT_LINES); return true; }
                     b'N' => { self.handle_command(menu::ID_FILE_NEW); return true; }
                     b'O' => { self.handle_command(menu::ID_FILE_OPEN); return true; }
@@ -3097,6 +3670,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                         app.hide_find_bar();
                     } else if app.find.goto_anything_mode {
                         app.execute_goto_anything(&q);
+                    } else if app.find.git_commit_mode {
+                        app.execute_git_commit_from_bar(&q);
                     } else {
                         let cs = app.find_case();
                         let rx = app.find_regex();
@@ -3219,14 +3794,18 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
 
             if dock_w > 0.0 && x < dock_w && y >= ed_top && y < ed_bottom {
                 if y < ed_top + 28.0 {
-                    let bw = dock_w / 5.0;
+                    let bw = dock_w / 6.0;
                     app.dock_tab = match (x / bw) as usize {
                         0 => dock::DockTab::Files,
                         1 => dock::DockTab::OpenTabs,
                         2 => dock::DockTab::Outline,
                         3 => dock::DockTab::Bookmarks,
-                        _ => dock::DockTab::Snippets,
+                        4 => dock::DockTab::Snippets,
+                        _ => dock::DockTab::Git,
                     };
+                    if app.dock_tab == dock::DockTab::Git {
+                        app.refresh_git();
+                    }
                     app.dock_scroll = 0.0;
                     app.redraw();
                     return LRESULT(0);
@@ -3284,6 +3863,26 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                             app.redraw();
                         }
                     }
+                    dock::DockTab::Git => {
+                        if let Some(row) = app.git_rows.get(idx).cloned() {
+                            match row {
+                                GitDockRow::Header(h) if h.contains("点击刷新") => {
+                                    app.refresh_git();
+                                    app.redraw();
+                                }
+                                GitDockRow::File(f) => {
+                                    app.git_selected_file = Some(f.clone());
+                                    if let Some(root) = app.git_state.root.clone() {
+                                        let full = root.join(&f.path);
+                                        if let Some(s) = full.to_str() {
+                                            app.open_path(s);
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
                 }
                 return LRESULT(0);
             }
@@ -3306,13 +3905,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     }
                 }
                 if x < dock_w + GUTTER_W {
-                    let vis = app.doc().visible_rows();
-                    let rel_y = (y - app.editor_top() + app.doc().scroll_y).max(0.0);
-                    let v_idx = ((rel_y / app.line_h) as usize).min(vis.len().saturating_sub(1));
-                    if let Some(&li) = vis.get(v_idx) {
-                        app.doc_mut().toggle_fold_at(li);
-                        app.redraw();
-                    }
+                    let li = app.hit_test_editor(dock_w + GUTTER_W + 6.0, y).line;
+                    app.doc_mut().toggle_fold_at(li);
+                    app.redraw();
                     return LRESULT(0);
                 }
                 let pos = app.hit_test_editor(x, y);
@@ -3418,6 +4013,18 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let sb_h = if app.focus_mode { 0.0 } else { STATUS_BAR_H };
             let ed_bottom = (app.client_dip().3 - sb_h - panel_h).max(ed_top);
 
+            if dock_w > 0.0 && x < dock_w && y >= ed_top + 28.0 && y < ed_bottom && app.dock_tab == dock::DockTab::Git {
+                let row_h = 22.0f32;
+                let idx = ((y - (ed_top + 28.0) + app.dock_scroll) / row_h) as usize;
+                if let Some(GitDockRow::File(f)) = app.git_rows.get(idx).cloned() {
+                    app.git_selected_file = Some(f.clone());
+                    if let Some(cmd) = menu::show_git_context_menu(hwnd, pt.x, pt.y, f.staged, f.untracked) {
+                        app.handle_command(cmd);
+                    }
+                }
+                return LRESULT(0);
+            }
+
             if y >= ed_top && y < ed_bottom && x >= dock_w + GUTTER_W {
                 if let Some((sb_x, ..)) = app.vscroll_thumb_rect() {
                     if x >= sb_x {
@@ -3475,6 +4082,26 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let delta = ((wparam.0 >> 16) as i16) as f32 / 120.0;
             if key_down(VK_CONTROL.0) {
                 app.set_zoom(app.zoom + if delta > 0.0 { 1 } else { -1 });
+                return LRESULT(0);
+            }
+            let scale = (app.dpi / 96.0).max(1.0);
+            let mut pt = POINT::default();
+            let _ = GetCursorPos(&mut pt);
+            let _ = ScreenToClient(hwnd, &mut pt);
+            let mx = pt.x as f32 / scale;
+            let my = pt.y as f32 / scale;
+            let ed_top = app.editor_top();
+            let dock_w = app.dock_width();
+            let panel_h = app.panel_height();
+            let sb_h = if app.focus_mode { 0.0 } else { STATUS_BAR_H };
+            let ed_bottom = (app.client_dip().3 - sb_h - panel_h).max(ed_top);
+
+            if dock_w > 0.0 && mx >= 0.0 && mx < dock_w && my >= ed_top && my < ed_bottom {
+                app.dock_scroll = (app.dock_scroll - delta * 44.0).max(0.0);
+                app.redraw();
+            } else if panel_h > 0.0 && my >= ed_bottom && my < ed_bottom + panel_h {
+                app.panel_scroll = (app.panel_scroll - delta * 40.0).max(0.0);
+                app.redraw();
             } else if key_down(VK_SHIFT.0) {
                 let d = app.doc_mut();
                 d.scroll_x = (d.scroll_x - delta * 48.0).max(0.0);

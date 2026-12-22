@@ -210,6 +210,341 @@ pub fn compute_stats(lines: &[String]) -> DocStats {
     }
 }
 
+// ─── JSON / JSONC 工具集 ────────────────────────────────────────────────────
+
+pub fn strip_jsonc_comments(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0usize;
+    let mut in_str = false;
+    let mut escape = false;
+    while i < chars.len() {
+        let ch = chars[i];
+        if in_str {
+            out.push(ch);
+            if escape {
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == '"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if ch == '"' {
+            in_str = true;
+            out.push(ch);
+            i += 1;
+            continue;
+        }
+        if ch == '/' && i + 1 < chars.len() && chars[i + 1] == '/' {
+            i += 2;
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if ch == '/' && i + 1 < chars.len() && chars[i + 1] == '*' {
+            i += 2;
+            while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
+                if chars[i] == '\n' {
+                    out.push('\n');
+                }
+                i += 1;
+            }
+            if i + 1 < chars.len() {
+                i += 2;
+            } else {
+                break;
+            }
+            continue;
+        }
+        out.push(ch);
+        i += 1;
+    }
+    out
+}
+
+fn parse_jsonc(s: &str) -> Result<serde_json::Value, String> {
+    let cleaned = strip_jsonc_comments(s);
+    serde_json::from_str::<serde_json::Value>(&cleaned)
+        .map_err(|e| format!("JSON 语法错误（第 {} 行，第 {} 列）：{}", e.line(), e.column(), e))
+}
+
+fn sort_json_value(v: serde_json::Value) -> serde_json::Value {
+    match v {
+        serde_json::Value::Object(map) => {
+            let mut ordered = std::collections::BTreeMap::new();
+            for (k, val) in map {
+                ordered.insert(k, sort_json_value(val));
+            }
+            let mut out = serde_json::Map::new();
+            for (k, val) in ordered {
+                out.insert(k, val);
+            }
+            serde_json::Value::Object(out)
+        }
+        serde_json::Value::Array(arr) => {
+            serde_json::Value::Array(arr.into_iter().map(sort_json_value).collect())
+        }
+        other => other,
+    }
+}
+
+pub fn json_format(s: &str) -> Result<String, String> {
+    let v = parse_jsonc(s)?;
+    serde_json::to_string_pretty(&v).map_err(|e| format!("JSON 格式化失败：{}", e))
+}
+
+pub fn json_minify(s: &str) -> Result<String, String> {
+    let v = parse_jsonc(s)?;
+    serde_json::to_string(&v).map_err(|e| format!("JSON 压缩失败：{}", e))
+}
+
+pub fn json_sort_and_format(s: &str) -> Result<String, String> {
+    let v = sort_json_value(parse_jsonc(s)?);
+    serde_json::to_string_pretty(&v).map_err(|e| format!("JSON 排序格式化失败：{}", e))
+}
+
+pub fn json_validate(s: &str) -> Result<String, String> {
+    let v = parse_jsonc(s)?;
+    let desc = match v {
+        serde_json::Value::Object(m) => format!("JSON 校验通过：对象，含 {} 个顶层键", m.len()),
+        serde_json::Value::Array(a) => format!("JSON 校验通过：数组，含 {} 项", a.len()),
+        serde_json::Value::String(_) => "JSON 校验通过：字符串".to_string(),
+        serde_json::Value::Number(_) => "JSON 校验通过：数值".to_string(),
+        serde_json::Value::Bool(_) => "JSON 校验通过：布尔值".to_string(),
+        serde_json::Value::Null => "JSON 校验通过：null".to_string(),
+    };
+    Ok(desc)
+}
+
+pub fn json_escape(s: &str) -> String {
+    let encoded = serde_json::to_string(s).unwrap_or_default();
+    if encoded.len() >= 2 && encoded.starts_with('"') && encoded.ends_with('"') {
+        encoded[1..encoded.len() - 1].to_string()
+    } else {
+        encoded
+    }
+}
+
+pub fn json_unescape(s: &str) -> Result<String, String> {
+    let trimmed = s.trim();
+    let candidate = if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+        trimmed.to_string()
+    } else {
+        format!("\"{}\"", s)
+    };
+    serde_json::from_str::<String>(&candidate).map_err(|e| format!("JSON 反转义失败：{}", e))
+}
+
+// ─── Markdown GFM 工具集 ────────────────────────────────────────────────────
+
+pub fn display_width(s: &str) -> usize {
+    s.chars()
+        .map(|ch| {
+            let cp = ch as u32;
+            if (0x1100..=0x115F).contains(&cp)
+                || (0x2E80..=0xA4CF).contains(&cp)
+                || (0xAC00..=0xD7A3).contains(&cp)
+                || (0xF900..=0xFAFF).contains(&cp)
+                || (0xFE10..=0xFE19).contains(&cp)
+                || (0xFE30..=0xFE6F).contains(&cp)
+                || (0xFF00..=0xFF60).contains(&cp)
+                || (0xFFE0..=0xFFE6).contains(&cp)
+                || (0x20000..=0x2FFFD).contains(&cp)
+                || (0x30000..=0x3FFFD).contains(&cp)
+            {
+                2
+            } else {
+                1
+            }
+        })
+        .sum()
+}
+
+fn split_md_cells(line: &str) -> Vec<String> {
+    let mut t = line.trim();
+    if let Some(rest) = t.strip_prefix('|') {
+        t = rest;
+    }
+    if t.ends_with('|') && !t.ends_with("\\|") {
+        t = &t[..t.len() - 1];
+    }
+    let chars: Vec<char> = t.chars().collect();
+    let mut cells = Vec::new();
+    let mut cur = String::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] == '\\' && i + 1 < chars.len() && chars[i + 1] == '|' {
+            cur.push('\\');
+            cur.push('|');
+            i += 2;
+        } else if chars[i] == '|' {
+            cells.push(cur.trim().to_string());
+            cur.clear();
+            i += 1;
+        } else {
+            cur.push(chars[i]);
+            i += 1;
+        }
+    }
+    cells.push(cur.trim().to_string());
+    cells
+}
+
+fn is_md_delim_row(line: &str) -> bool {
+    let t = line.trim();
+    if !t.contains('|') || !t.contains('-') {
+        return false;
+    }
+    t.chars()
+        .all(|c| matches!(c, '|' | '-' | ':' | ' ' | '\t'))
+}
+
+fn format_md_delim_cell(raw: &str, width: usize) -> String {
+    let w = width.max(3);
+    let t = raw.trim();
+    let left = t.starts_with(':');
+    let right = t.ends_with(':');
+    match (left, right) {
+        (true, true) => format!(":{}:", "-".repeat(w.saturating_sub(2).max(1))),
+        (true, false) => format!(":{}", "-".repeat(w.saturating_sub(1).max(2))),
+        (false, true) => format!("{}:", "-".repeat(w.saturating_sub(1).max(2))),
+        (false, false) => "-".repeat(w),
+    }
+}
+
+pub fn markdown_format_tables(lines: &[String]) -> (Vec<String>, usize) {
+    let mut out = lines.to_vec();
+    let mut i = 0usize;
+    let mut table_count = 0usize;
+    while i + 1 < out.len() {
+        if out[i].contains('|') && is_md_delim_row(&out[i + 1]) {
+            let start = i;
+            let mut end = i + 2;
+            while end < out.len() && out[end].trim().contains('|') {
+                end += 1;
+            }
+            let mut rows: Vec<Vec<String>> = out[start..end]
+                .iter()
+                .map(|l| split_md_cells(l))
+                .collect();
+            let cols = rows.iter().map(|r| r.len()).max().unwrap_or(0);
+            if cols > 0 {
+                for r in &mut rows {
+                    r.resize(cols, String::new());
+                }
+                let mut widths = vec![3usize; cols];
+                for (r_idx, r) in rows.iter().enumerate() {
+                    if r_idx == 1 {
+                        continue;
+                    }
+                    for (c_idx, cell) in r.iter().enumerate() {
+                        widths[c_idx] = widths[c_idx].max(display_width(cell));
+                    }
+                }
+                for (r_idx, r) in rows.iter().enumerate() {
+                    let mut line_out = String::new();
+                    for (c_idx, cell) in r.iter().enumerate() {
+                        line_out.push_str("| ");
+                        if r_idx == 1 {
+                            line_out.push_str(&format_md_delim_cell(cell, widths[c_idx]));
+                        } else {
+                            let pad = widths[c_idx].saturating_sub(display_width(cell));
+                            line_out.push_str(cell);
+                            for _ in 0..pad {
+                                line_out.push(' ');
+                            }
+                        }
+                        line_out.push(' ');
+                    }
+                    line_out.push('|');
+                    out[start + r_idx] = line_out;
+                }
+                table_count += 1;
+            }
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    (out, table_count)
+}
+
+pub fn markdown_insert_table(rows: usize, cols: usize) -> String {
+    let r = rows.clamp(1, 50);
+    let c = cols.clamp(1, 20);
+    let mut lines = Vec::with_capacity(r + 2);
+    let mut head = String::new();
+    let mut sep = String::new();
+    for i in 0..c {
+        head.push_str(&format!("| 列{} ", i + 1));
+        sep.push_str("| --- ");
+    }
+    head.push('|');
+    sep.push('|');
+    lines.push(head);
+    lines.push(sep);
+    for _ in 0..r {
+        let mut row = String::new();
+        for _ in 0..c {
+            row.push_str("|     ");
+        }
+        row.push('|');
+        lines.push(row);
+    }
+    lines.join("\n")
+}
+
+pub fn markdown_toggle_task_lines(lines: &[String], start: usize, end: usize) -> Vec<String> {
+    let mut out = lines.to_vec();
+    let hi = end.min(out.len().saturating_sub(1));
+    for line in out.iter_mut().take(hi + 1).skip(start) {
+        let indent_len = line.len() - line.trim_start().len();
+        let (indent, rest) = line.split_at(indent_len);
+        let new_rest = if let Some(after) = rest.strip_prefix("- [ ] ") {
+            format!("- [x] {}", after)
+        } else if let Some(after) = rest
+            .strip_prefix("- [x] ")
+            .or_else(|| rest.strip_prefix("- [X] "))
+        {
+            format!("- [ ] {}", after)
+        } else if rest == "- [ ]" {
+            "- [x]".to_string()
+        } else if rest == "- [x]" || rest == "- [X]" {
+            "- [ ]".to_string()
+        } else {
+            format!("- [ ] {}", rest)
+        };
+        *line = format!("{}{}", indent, new_rest);
+    }
+    out
+}
+
+pub fn markdown_set_heading(line: &str, level: usize) -> String {
+    let lv = level.clamp(1, 6);
+    let indent_len = line.len() - line.trim_start().len();
+    let (indent, rest) = line.split_at(indent_len);
+    let hash_count = rest.chars().take_while(|&c| c == '#').count();
+    let (cur_level, body) = if (1..=6).contains(&hash_count) {
+        let after = &rest[hash_count..];
+        if after.is_empty() || after.starts_with(' ') || after.starts_with('\t') {
+            (hash_count, after.trim_start())
+        } else {
+            (0, rest)
+        }
+    } else {
+        (0, rest)
+    };
+    if cur_level == lv {
+        format!("{}{}", indent, body)
+    } else {
+        format!("{}{} {}", indent, "#".repeat(lv), body)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -231,5 +566,51 @@ mod tests {
         let (sum, cnt) = sum_numbers_in_text("a=10, b=-2.5, c=4.5");
         assert_eq!(cnt, 3);
         assert!((sum - 12.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn json_tools_work() {
+        let jsonc = "{\n  // comment\n  \"b\": 1,\n  /* block\n  comment */\n  \"a\": \"http://x\"\n}";
+        let fmt = json_format(jsonc).unwrap();
+        assert!(fmt.contains("\"http://x\""));
+        assert!(!fmt.contains("// comment"));
+        let min = json_minify(jsonc).unwrap();
+        assert_eq!(min, "{\"a\":\"http://x\",\"b\":1}");
+        let sorted = json_sort_and_format(jsonc).unwrap();
+        assert!(sorted.find("\"a\"").unwrap() < sorted.find("\"b\"").unwrap());
+        assert!(json_validate(jsonc).unwrap().contains("2 个顶层键"));
+        let err = json_validate("{\n  \"a\": \n}").unwrap_err();
+        assert!(err.contains("第 3 行"));
+        let esc = json_escape("hi\n\"world\"");
+        assert_eq!(esc, "hi\\n\\\"world\\\"");
+        assert_eq!(json_unescape(&esc).unwrap(), "hi\n\"world\"");
+    }
+
+    #[test]
+    fn markdown_tools_work() {
+        assert_eq!(display_width("中文ab"), 6);
+        let tbl = vec![
+            "|名称|值|".to_string(),
+            "|---|:---:|".to_string(),
+            "|中文|123|".to_string(),
+            "|a|4|".to_string(),
+        ];
+        let (fmt, cnt) = markdown_format_tables(&tbl);
+        assert_eq!(cnt, 1);
+        assert_eq!(fmt[0], "| 名称 | 值  |");
+        assert_eq!(fmt[1], "| ---- | :-: |");
+        assert_eq!(fmt[2], "| 中文 | 123 |");
+        assert_eq!(fmt[3], "| a    | 4   |");
+
+        let skel = markdown_insert_table(2, 3);
+        assert_eq!(skel.lines().count(), 4);
+
+        let tasks = vec!["  todo".to_string(), "- [ ] done".to_string(), "- [x] redo".to_string()];
+        let toggled = markdown_toggle_task_lines(&tasks, 0, 2);
+        assert_eq!(toggled, vec!["  - [ ] todo", "- [x] done", "- [ ] redo"]);
+
+        assert_eq!(markdown_set_heading("hello", 2), "## hello");
+        assert_eq!(markdown_set_heading("## hello", 2), "hello");
+        assert_eq!(markdown_set_heading("## hello", 1), "# hello");
     }
 }

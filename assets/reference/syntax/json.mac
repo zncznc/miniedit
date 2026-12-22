@@ -1,0 +1,43 @@
+'*******************************************************************************
+' EverEdit Syntax File
+' Language:    JSON
+' Maintainer:  www.everedit.net
+' History:
+'   2026/10/08 First Version
+'
+' Notes:
+'   - keys and values share the string color (COLOR_STRING2), like the JS mode
+'   - // and /* */ are colored as comments (jsonc tolerance); strict JSON
+'     files never contain them, so they are unaffected. CommentLine is NOT
+'     enabled: JSON has no legal line comment.
+'*******************************************************************************
+Include( ".\const.mac" )
+
+Set json=CreateParser()
+Set rJsonRegion=json.DefaultRegion
+
+'comments (jsonc tolerance only)
+Set rJsonLineComment=json.CreateRegion( COLOR_COMMENT1, "+//+", "$", True )
+Set rJsonBlockComment=json.CreateRegion( COLOR_COMMENT1, "+/*+", "+*/+", True )
+rJsonRegion.AddRegion( rJsonLineComment )
+rJsonRegion.AddRegion( rJsonBlockComment )
+
+'string
+Set rJsonString=json.CreateStringRegion( COLOR_STRING2, """", "\", False, "\" )
+rJsonRegion.AddRegion( rJsonString )
+
+'reserved words: true false null
+rJsonRegion.AddWord( json.CreateWord(COLOR_WORD1, "true false null", True ) )
+
+'number
+rJsonRegion.AddItem( json.CreateItem(COLOR_NUMBER, "\b\d+(\.\d+)?([eE][+-]?\d+)?\b", False) )
+
+'operator
+rJsonRegion.AddItem( json.CreateItem(COLOR_OPERATOR, "[\{\}\[\],:\-]",False ) )
+
+'brackets matching
+rJsonRegion.SetPairs( "{}[]""""" )
+
+'folding and indent
+rJsonRegion.FoldText "\{", False, "\}", False
+rJsonRegion.IndentText "\{\s*$", False, "^\s*\},?$", False

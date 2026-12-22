@@ -13,6 +13,58 @@ pub enum DockTab {
     Outline,
     Bookmarks,
     Snippets,
+    Git,
+}
+
+fn is_ignored_dir(name: &str) -> bool {
+    matches!(
+        name,
+        ".git"
+            | ".svn"
+            | ".hg"
+            | "node_modules"
+            | "__pycache__"
+            | ".venv"
+            | "venv"
+            | "target"
+            | "dist"
+            | "build"
+            | "out"
+            | ".next"
+            | ".cache"
+            | ".idea"
+            | ".vscode"
+            | "obj"
+            | "vendor"
+    )
+}
+
+fn is_binary_ext(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "exe"
+                    | "dll"
+                    | "pdb"
+                    | "png"
+                    | "jpg"
+                    | "jpeg"
+                    | "gif"
+                    | "ico"
+                    | "zip"
+                    | "7z"
+                    | "pdf"
+                    | "obj"
+                    | "lib"
+                    | "so"
+                    | "woff2"
+                    | "mp3"
+                    | "mp4"
+            )
+        })
+        .unwrap_or(false)
 }
 
 #[derive(Clone, Debug)]
@@ -54,7 +106,7 @@ pub fn build_tree(root: &Path, expanded_dirs: &HashSet<PathBuf>) -> Vec<TreeEntr
             if name.starts_with('.') && name != ".gitignore" {
                 continue;
             }
-            if matches!(name.as_str(), "node_modules" | "target" | ".git" | "dist") {
+            if is_ignored_dir(&name) {
                 continue;
             }
             if p.is_dir() {
@@ -143,11 +195,14 @@ pub fn find_in_folder(dir: &Path, query: &str, case_sensitive: bool, max_hits: u
             }
             let p = entry.path();
             let name = entry.file_name().to_string_lossy().into_owned();
-            if matches!(name.as_str(), "node_modules" | "target" | ".git" | "dist") {
+            if is_ignored_dir(&name) {
                 continue;
             }
             if p.is_dir() {
                 walk(&p, query, q_lower, case_sensitive, max_hits, hits, depth + 1);
+                continue;
+            }
+            if is_binary_ext(&p) {
                 continue;
             }
             let Ok(meta) = fs::metadata(&p) else {

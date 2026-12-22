@@ -27,6 +27,10 @@ pub const ID_FILE_COPY_PATH: usize = 1013;
 pub const ID_FILE_COPY_NAME: usize = 1014;
 pub const ID_FILE_OPEN_FOLDER: usize = 1015;
 pub const ID_FILE_EXIT: usize = 1019;
+pub const ID_FILE_RELOAD_UTF8: usize = 1020;
+pub const ID_FILE_RELOAD_GBK: usize = 1021;
+pub const ID_FILE_RELOAD_UTF16LE: usize = 1022;
+pub const ID_FILE_RELOAD_UTF16BE: usize = 1023;
 
 pub const ID_EDIT_UNDO: usize = 2001;
 pub const ID_EDIT_REDO: usize = 2002;
@@ -98,11 +102,14 @@ pub const ID_VIEW_HIGHLIGHT_SEL: usize = 4014;
 pub const ID_VIEW_WORD_WRAP: usize = 4015;
 pub const ID_VIEW_FULLSCREEN: usize = 4011;
 pub const ID_VIEW_FOCUS_MODE: usize = 4012;
+pub const ID_VIEW_TOGGLE_DARK: usize = 4016;
+pub const ID_VIEW_GRAYSCALE_AA: usize = 4017;
 pub const ID_DOCK_FILES: usize = 4020;
 pub const ID_DOCK_OPEN: usize = 4021;
 pub const ID_DOCK_OUTLINE: usize = 4022;
 pub const ID_DOCK_BOOKMARKS: usize = 4023;
 pub const ID_DOCK_SNIPPETS: usize = 4026;
+pub const ID_DOCK_GIT: usize = 4027;
 pub const ID_DOCK_TOGGLE: usize = 4024;
 pub const ID_PANEL_CLOSE: usize = 4025;
 
@@ -137,6 +144,41 @@ pub const ID_TOOL_STATS: usize = 6017;
 pub const ID_TOOL_DIFF: usize = 6018;
 pub const ID_TOOL_ENCRYPT: usize = 6019;
 pub const ID_TOOL_DECRYPT: usize = 6020;
+pub const ID_TOOL_DIFF_IGNORE_WS: usize = 6021;
+
+pub const ID_JSON_FORMAT: usize = 6030;
+pub const ID_JSON_MINIFY: usize = 6031;
+pub const ID_JSON_SORT: usize = 6032;
+pub const ID_JSON_VALIDATE: usize = 6033;
+pub const ID_JSON_ESCAPE: usize = 6034;
+pub const ID_JSON_UNESCAPE: usize = 6035;
+
+pub const ID_MD_FORMAT_TABLE: usize = 6040;
+pub const ID_MD_INSERT_TABLE: usize = 6041;
+pub const ID_MD_TOGGLE_TASK: usize = 6042;
+pub const ID_MD_HEADING_1: usize = 6043;
+pub const ID_MD_HEADING_2: usize = 6044;
+pub const ID_MD_HEADING_3: usize = 6045;
+
+pub const ID_GIT_REFRESH: usize = 6050;
+pub const ID_GIT_COMMIT: usize = 6051;
+pub const ID_GIT_PULL: usize = 6052;
+pub const ID_GIT_PUSH: usize = 6053;
+pub const ID_GIT_LOG: usize = 6054;
+pub const ID_GIT_STAGE: usize = 6055;
+pub const ID_GIT_UNSTAGE: usize = 6056;
+pub const ID_GIT_DISCARD: usize = 6057;
+pub const ID_GIT_DIFF: usize = 6058;
+pub const ID_GIT_IGNORE: usize = 6059;
+pub const ID_GIT_OPEN: usize = 6060;
+
+pub const ID_CONFLICT_NEXT: usize = 6061;
+pub const ID_CONFLICT_CURRENT: usize = 6062;
+pub const ID_CONFLICT_INCOMING: usize = 6063;
+pub const ID_CONFLICT_BOTH: usize = 6064;
+pub const ID_CONFLICT_NEITHER: usize = 6065;
+pub const ID_CONFLICT_ALL_CURRENT: usize = 6066;
+pub const ID_CONFLICT_ALL_INCOMING: usize = 6067;
 
 pub const ID_WIN_NEXT_TAB: usize = 7001;
 pub const ID_WIN_PREV_TAB: usize = 7002;
@@ -169,6 +211,24 @@ unsafe fn add_sub(parent: HMENU, sub: HMENU, text: &str) {
     let _ = AppendMenuW(parent, MF_POPUP, sub.0 as usize, PCWSTR(w.as_ptr()));
 }
 
+pub fn theme_display_name(raw: &str) -> String {
+    if raw.eq_ignore_ascii_case("EverEdit.ini") {
+        return "经典浅色".to_string();
+    }
+    if raw.eq_ignore_ascii_case("MiniEdit_Dark.ini") {
+        return "经典深色".to_string();
+    }
+    if raw.eq_ignore_ascii_case("Markdown_Dark.ini") {
+        return "Markdown 深色".to_string();
+    }
+    let stem = raw
+        .strip_suffix(".ini")
+        .or_else(|| raw.strip_suffix(".INI"))
+        .unwrap_or(raw);
+    stem.replace("EverEdit", "MiniEdit")
+        .replace("everedit", "MiniEdit")
+}
+
 pub fn attach_menu(hwnd: HWND, themes: &[String], syntaxes: &[String]) {
     unsafe {
         let bar = CreateMenu().unwrap();
@@ -179,6 +239,12 @@ pub fn attach_menu(hwnd: HWND, themes: &[String], syntaxes: &[String]) {
         add_item(m_file, ID_FILE_OPEN_WORKSPACE, "打开文件夹...");
         add_item(m_file, ID_FILE_REOPEN_CLOSED, "恢复刚关闭的文件\tCtrl+Shift+T");
         add_item(m_file, ID_FILE_RELOAD, "重新载入(&R)\tF5");
+        let m_reload_enc = CreatePopupMenu().unwrap();
+        add_item(m_reload_enc, ID_FILE_RELOAD_UTF8, "UTF-8");
+        add_item(m_reload_enc, ID_FILE_RELOAD_GBK, "GBK");
+        add_item(m_reload_enc, ID_FILE_RELOAD_UTF16LE, "UTF-16 LE");
+        add_item(m_reload_enc, ID_FILE_RELOAD_UTF16BE, "UTF-16 BE");
+        add_sub(m_file, m_reload_enc, "指定编码加载(&E)");
         add_sep(m_file);
         add_item(m_file, ID_FILE_SAVE, "保存(&S)\tCtrl+S");
         add_item(m_file, ID_FILE_SAVE_AS, "另存为(&A)...\tCtrl+Shift+S");
@@ -282,6 +348,8 @@ pub fn attach_menu(hwnd: HWND, themes: &[String], syntaxes: &[String]) {
         add_item(m_view, ID_VIEW_COL_MARKER, "显示 80 列标线");
         add_item(m_view, ID_VIEW_HIGHLIGHT_SEL, "选中词全篇高亮");
         add_item(m_view, ID_VIEW_WORD_WRAP, "自动换行\tAlt+Z");
+        add_item(m_view, ID_VIEW_TOGGLE_DARK, "深色主题切换(&D)\tCtrl+Alt+D");
+        add_item(m_view, ID_VIEW_GRAYSCALE_AA, "深色主题灰度平滑 (DirectWrite)");
         add_item(m_view, ID_VIEW_FOCUS_MODE, "专注模式\tCtrl+K");
         add_item(m_view, ID_VIEW_FULLSCREEN, "全屏切换\tF11");
         add_sep(m_view);
@@ -293,6 +361,7 @@ pub fn attach_menu(hwnd: HWND, themes: &[String], syntaxes: &[String]) {
         add_item(m_dock, ID_DOCK_OUTLINE, "大纲视图");
         add_item(m_dock, ID_DOCK_BOOKMARKS, "书签管理器");
         add_item(m_dock, ID_DOCK_SNIPPETS, "代码片段");
+        add_item(m_dock, ID_DOCK_GIT, "Git 面板(&G)\tCtrl+Shift+G");
         add_item(m_dock, ID_PANEL_CLOSE, "关闭底部结果面板");
         add_sub(m_view, m_dock, "停靠面板(&D)");
         add_sep(m_view);
@@ -308,8 +377,8 @@ pub fn attach_menu(hwnd: HWND, themes: &[String], syntaxes: &[String]) {
 
         let m_theme = CreatePopupMenu().unwrap();
         for (i, t) in themes.iter().enumerate() {
-            let label = t.strip_suffix(".ini").unwrap_or(t);
-            add_item(m_theme, ID_THEME_BASE + i, label);
+            let label = theme_display_name(t);
+            add_item(m_theme, ID_THEME_BASE + i, &label);
         }
         add_sub(m_view, m_theme, "配色主题(&T)");
 
@@ -361,9 +430,48 @@ pub fn attach_menu(hwnd: HWND, themes: &[String], syntaxes: &[String]) {
         add_item(m_tool, ID_TOOL_B64_DEC, "Base64 解码");
         add_item(m_tool, ID_TOOL_ENCRYPT, "文本加密");
         add_item(m_tool, ID_TOOL_DECRYPT, "文本解密");
+        let m_json = CreatePopupMenu().unwrap();
+        add_item(m_json, ID_JSON_FORMAT, "格式化 JSON");
+        add_item(m_json, ID_JSON_MINIFY, "压缩 JSON");
+        add_item(m_json, ID_JSON_SORT, "排序并格式化 JSON");
+        add_sep(m_json);
+        add_item(m_json, ID_JSON_VALIDATE, "校验 JSON");
+        add_item(m_json, ID_JSON_ESCAPE, "转义选区");
+        add_item(m_json, ID_JSON_UNESCAPE, "反转义选区");
+        add_sub(m_tool, m_json, "JSON 工具(&J)");
+
+        let m_md = CreatePopupMenu().unwrap();
+        add_item(m_md, ID_MD_FORMAT_TABLE, "格式化 GFM 表格");
+        add_item(m_md, ID_MD_INSERT_TABLE, "插入 3×3 表格骨架");
+        add_item(m_md, ID_MD_TOGGLE_TASK, "切换任务清单 (- [ ] / - [x])");
+        add_sep(m_md);
+        add_item(m_md, ID_MD_HEADING_1, "切换一级标题 (#)");
+        add_item(m_md, ID_MD_HEADING_2, "切换二级标题 (##)");
+        add_item(m_md, ID_MD_HEADING_3, "切换三级标题 (###)");
+        add_sub(m_tool, m_md, "Markdown 工具(&M)");
+
+        let m_git = CreatePopupMenu().unwrap();
+        add_item(m_git, ID_DOCK_GIT, "打开 Git 面板\tCtrl+Shift+G");
+        add_item(m_git, ID_GIT_REFRESH, "刷新 Git 状态");
+        add_item(m_git, ID_GIT_COMMIT, "提交更改...");
+        add_item(m_git, ID_GIT_PULL, "拉取 (fast-forward)");
+        add_item(m_git, ID_GIT_PUSH, "推送");
+        add_item(m_git, ID_GIT_LOG, "查看最近提交日志");
+        add_sep(m_git);
+        add_item(m_git, ID_CONFLICT_NEXT, "跳转到下一处冲突");
+        add_item(m_git, ID_CONFLICT_CURRENT, "冲突：采用当前更改");
+        add_item(m_git, ID_CONFLICT_INCOMING, "冲突：采用传入更改");
+        add_item(m_git, ID_CONFLICT_BOTH, "冲突：保留两者");
+        add_item(m_git, ID_CONFLICT_NEITHER, "冲突：都不要");
+        add_sep(m_git);
+        add_item(m_git, ID_CONFLICT_ALL_CURRENT, "全部冲突采用当前");
+        add_item(m_git, ID_CONFLICT_ALL_INCOMING, "全部冲突采用传入");
+        add_sub(m_tool, m_git, "Git 与合并冲突(&G)");
+
         add_sep(m_tool);
         add_item(m_tool, ID_TOOL_STATS, "文档字数统计");
-        add_item(m_tool, ID_TOOL_DIFF, "文件差异对比 (Diff)...");
+        add_item(m_tool, ID_TOOL_DIFF, "文件差异对比 (Diff，含行内差异)...");
+        add_item(m_tool, ID_TOOL_DIFF_IGNORE_WS, "文件差异对比（忽略空白与大小写）...");
         add_sub(bar, m_tool, "工具(&T)");
 
         let m_win = CreatePopupMenu().unwrap();
@@ -480,6 +588,40 @@ pub fn show_tab_context_menu(
         add_item_state(popup, ID_FILE_COPY_PATH, "复制完整路径", has_path, false);
         add_item_state(popup, ID_FILE_COPY_NAME, "复制文件名", true, false);
         add_item_state(popup, ID_FILE_OPEN_FOLDER, "在资源管理器中打开", has_path, false);
+
+        let cmd = TrackPopupMenu(
+            popup,
+            TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            screen_x,
+            screen_y,
+            0,
+            hwnd,
+            None,
+        );
+        let _ = DestroyMenu(popup);
+        if cmd.0 > 0 { Some(cmd.0 as usize) } else { None }
+    }
+}
+
+pub fn show_git_context_menu(
+    hwnd: HWND,
+    screen_x: i32,
+    screen_y: i32,
+    staged: bool,
+    untracked: bool,
+) -> Option<usize> {
+    unsafe {
+        let popup = CreatePopupMenu().ok()?;
+        add_item_state(popup, ID_GIT_OPEN, "打开文件(&O)", true, false);
+        add_item_state(popup, ID_GIT_DIFF, "查看差异 (Diff)", !untracked, false);
+        add_sep(popup);
+        add_item_state(popup, ID_GIT_STAGE, "暂存更改 (Stage)", !staged, false);
+        add_item_state(popup, ID_GIT_UNSTAGE, "取消暂存 (Unstage)", staged, false);
+        add_item_state(popup, ID_GIT_DISCARD, "丢弃更改 (Discard)", !staged && !untracked, false);
+        add_item_state(popup, ID_GIT_IGNORE, "加入 .gitignore", untracked, false);
+        add_sep(popup);
+        add_item_state(popup, ID_GIT_COMMIT, "提交更改...", true, false);
+        add_item_state(popup, ID_GIT_REFRESH, "刷新", true, false);
 
         let cmd = TrackPopupMenu(
             popup,
