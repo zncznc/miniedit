@@ -27,6 +27,20 @@ pub struct State {
     pub light_theme: String,
     #[serde(default = "default_true")]
     pub grayscale_aa: bool,
+    #[serde(default = "default_true")]
+    pub show_toolbar: bool,
+    #[serde(default = "default_true")]
+    pub show_tabbar: bool,
+    #[serde(default = "default_true")]
+    pub show_statusbar: bool,
+    #[serde(default = "default_true")]
+    pub show_ruler: bool,
+    #[serde(default = "default_true")]
+    pub show_minimap: bool,
+    #[serde(default = "default_true")]
+    pub auto_pair: bool,
+    #[serde(default)]
+    pub favorites: Vec<String>,
     #[serde(default)]
     pub window: Option<WindowState>,
     #[serde(default)]
@@ -44,6 +58,13 @@ impl Default for State {
             dark_theme: String::new(),
             light_theme: String::new(),
             grayscale_aa: true,
+            show_toolbar: true,
+            show_tabbar: true,
+            show_statusbar: true,
+            show_ruler: true,
+            show_minimap: true,
+            auto_pair: true,
+            favorites: Vec::new(),
             window: None,
             recent: Vec::new(),
             last_dir: String::new(),
@@ -82,6 +103,20 @@ impl State {
             light_theme: String,
             #[serde(default = "default_true")]
             grayscale_aa: bool,
+            #[serde(default = "default_true")]
+            show_toolbar: bool,
+            #[serde(default = "default_true")]
+            show_tabbar: bool,
+            #[serde(default = "default_true")]
+            show_statusbar: bool,
+            #[serde(default = "default_true")]
+            show_ruler: bool,
+            #[serde(default = "default_true")]
+            show_minimap: bool,
+            #[serde(default = "default_true")]
+            auto_pair: bool,
+            #[serde(default)]
+            favorites: Vec<String>,
             #[serde(default)]
             window: Option<WindowState>,
             #[serde(default)]
@@ -97,6 +132,13 @@ impl State {
                 dark_theme: raw.dark_theme,
                 light_theme: raw.light_theme,
                 grayscale_aa: raw.grayscale_aa,
+                show_toolbar: raw.show_toolbar,
+                show_tabbar: raw.show_tabbar,
+                show_statusbar: raw.show_statusbar,
+                show_ruler: raw.show_ruler,
+                show_minimap: raw.show_minimap,
+                auto_pair: raw.auto_pair,
+                favorites: raw.favorites,
                 window: raw.window,
                 recent: raw.recent,
                 last_dir: raw.last_dir,
@@ -114,6 +156,13 @@ impl State {
             "darkTheme": self.dark_theme,
             "lightTheme": self.light_theme,
             "grayscaleAa": self.grayscale_aa,
+            "showToolbar": self.show_toolbar,
+            "showTabbar": self.show_tabbar,
+            "showStatusbar": self.show_statusbar,
+            "showRuler": self.show_ruler,
+            "showMinimap": self.show_minimap,
+            "autoPair": self.auto_pair,
+            "favorites": self.favorites,
             "window": self.window,
             "recent": self.recent,
             "lastDir": self.last_dir,
@@ -127,10 +176,22 @@ impl State {
     pub fn add_recent(&mut self, path: &str) {
         self.recent.retain(|p| p != path);
         self.recent.insert(0, path.to_string());
-        self.recent.truncate(12);
+        self.recent.truncate(16);
         if let Some(parent) = std::path::Path::new(path).parent() {
             self.last_dir = parent.to_string_lossy().into_owned();
         }
         self.save();
+    }
+
+    pub fn toggle_favorite(&mut self, path: &str) -> bool {
+        if let Some(pos) = self.favorites.iter().position(|p| p == path) {
+            self.favorites.remove(pos);
+            self.save();
+            false
+        } else {
+            self.favorites.push(path.to_string());
+            self.save();
+            true
+        }
     }
 }

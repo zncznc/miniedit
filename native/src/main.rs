@@ -9,11 +9,14 @@ mod fold;
 mod git;
 mod highlight;
 mod mac;
+mod macro_rec;
 mod menu;
+mod session;
 mod snippets;
 mod state;
 mod text;
 mod theme;
+mod toolbar;
 mod tools;
 
 use std::cell::RefCell;
@@ -69,22 +72,25 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IDC_IBEAM, LWA_ALPHA, MSG, SWP_FRAMECHANGED, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE, WM_CHAR,
     WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_CREATE, WM_DESTROY, WM_DROPFILES, WM_HSCROLL,
     WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_SETCURSOR,
-    WM_SETFOCUS, WM_SETFONT, WM_SIZE, WM_TIMER, WM_VSCROLL, WNDCLASSEXW, WS_BORDER, WS_CHILD,
-    WS_EX_LAYERED, WS_OVERLAPPEDWINDOW, WS_TABSTOP,
+    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN,
+    WM_SETCURSOR, WM_SETFOCUS, WM_SETFONT, WM_SIZE, WM_TIMER, WM_VSCROLL, WNDCLASSEXW, WS_BORDER,
+    WS_CHILD, WS_EX_LAYERED, WS_OVERLAPPEDWINDOW, WS_TABSTOP,
 };
 
 use bundle::{ref_dir, ReferenceBundle};
 use doc::{Document, Pos};
 use theme::{Rgb, Theme};
 
+const TOOLBAR_H: f32 = toolbar::TOOLBAR_H;
 const TAB_BAR_H: f32 = 30.0;
+const RULER_H: f32 = 20.0;
+const MINIMAP_W: f32 = 72.0;
 const STATUS_BAR_H: f32 = 24.0;
 const GUTTER_W: f32 = 58.0;
 const SCROLLBAR_W: f32 = 14.0;
 const FIND_BAR_H: f32 = 36.0;
-const DOCK_W: f32 = 230.0;
-const PANEL_H: f32 = 150.0;
+const DOCK_W: f32 = 248.0;
+const PANEL_H: f32 = 156.0;
 const TIMER_CARET: usize = 1;
 
 const ID_CTRL_FIND_EDIT: i32 = 9001;
@@ -154,6 +160,7 @@ struct FindWidgets {
     find_in_files_mode: bool,
     goto_anything_mode: bool,
     git_commit_mode: bool,
+    macro_repeat_mode: bool,
     find_edit: HWND,
     repl_edit: HWND,
     btn_prev: HWND,
@@ -174,6 +181,7 @@ impl Default for FindWidgets {
             find_in_files_mode: false,
             goto_anything_mode: false,
             git_commit_mode: false,
+            macro_repeat_mode: false,
             find_edit: HWND::default(),
             repl_edit: HWND::default(),
             btn_prev: HWND::default(),
@@ -192,6 +200,19 @@ enum GitDockRow {
     Header(String),
     File(git::GitFileStatus),
     Commit(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SplitMode {
+    None,
+    Horizontal,
+    Vertical,
+}
+
+#[derive(Clone, Debug)]
+enum StartAction {
+    Cmd(usize),
+    OpenPath(String),
 }
 
 struct EditorApp {
@@ -243,6 +264,30 @@ struct EditorApp {
     git_state: git::GitRepoState,
     git_selected_file: Option<git::GitFileStatus>,
     git_rows: Vec<GitDockRow>,
+    show_toolbar: bool,
+    show_tabbar: bool,
+    show_statusbar: bool,
+    show_ruler: bool,
+    show_minimap: bool,
+    show_start_page: bool,
+    auto_pair: bool,
+    split_mode: SplitMode,
+    active_pane: usize,
+    toolbar_rects: Vec<toolbar::ToolRect>,
+    toolbar_seps: Vec<f32>,
+    hover_tool_id: Option<usize>,
+    hover_tool_tip: String,
+    status_hits: Vec<(f32, f32, usize)>,
+    bottom_tab: dock::BottomTab,
+    output_logs: Vec<String>,
+    macro_rec: macro_rec::MacroRecorder,
+    replaying_macro: bool,
+    ac_visible: bool,
+    ac_items: Vec<String>,
+    ac_selected: usize,
+    ac_prefix_len: usize,
+    dragging_minimap: bool,
+    start_page_rects: Vec<(f32, f32, f32, f32, StartAction)>,
 }
 
 impl EditorApp {
@@ -319,6 +364,12 @@ impl EditorApp {
             )
         };
 
+        let show_toolbar = app_state.show_toolbar;
+        let show_tabbar = app_state.show_tabbar;
+        let show_statusbar = app_state.show_statusbar;
+        let show_ruler = app_state.show_ruler;
+        let show_minimap = app_state.show_minimap;
+        let auto_pair = app_state.auto_pair;
         let mut app = Self {
             hwnd,
             d2d,
@@ -368,12 +419,37 @@ impl EditorApp {
             git_state: git::GitRepoState::default(),
             git_selected_file: None,
             git_rows: Vec::new(),
+            show_toolbar,
+            show_tabbar,
+            show_statusbar,
+            show_ruler,
+            show_minimap,
+            show_start_page: false,
+            auto_pair,
+            split_mode: SplitMode::None,
+            active_pane: 0,
+            toolbar_rects: Vec::new(),
+            toolbar_seps: Vec::new(),
+            hover_tool_id: None,
+            hover_tool_tip: String::new(),
+            status_hits: Vec::new(),
+            bottom_tab: dock::BottomTab::Search,
+            output_logs: Vec::new(),
+            macro_rec: macro_rec::MacroRecorder::default(),
+            replaying_macro: false,
+            ac_visible: false,
+            ac_items: Vec::new(),
+            ac_selected: 0,
+            ac_prefix_len: 0,
+            dragging_minimap: false,
+            start_page_rects: Vec::new(),
         };
 
         app.init_find_bar();
         app.open_initial_tabs();
-        menu::attach_menu(hwnd, &app.bundle.theme_names, &app.bundle.syntax_names);
+        app.refresh_menu();
         app.update_title();
+        app.log_output("MiniEdit 2.2.0 就绪。");
         Ok(app)
     }
 
@@ -438,13 +514,14 @@ impl EditorApp {
             return;
         }
 
-        let y = (if self.focus_mode { 0.0 } else { TAB_BAR_H }) + 6.0;
+        let y = self.toolbar_height() + self.tabbar_height() + 6.0;
         let mut x = 10.0;
         let single_input = self.find.goto_mode
             || self.find.find_in_files_mode
             || self.find.goto_anything_mode
-            || self.find.git_commit_mode;
-        let ew = if self.find.goto_mode {
+            || self.find.git_commit_mode
+            || self.find.macro_repeat_mode;
+        let ew = if self.find.goto_mode || self.find.macro_repeat_mode {
             140.0
         } else if self.find.git_commit_mode {
             340.0
@@ -480,6 +557,8 @@ impl EditorApp {
                 "目录查找"
             } else if self.find.git_commit_mode {
                 "提交"
+            } else if self.find.macro_repeat_mode {
+                "执行次数"
             } else {
                 "下一个"
             };
@@ -501,7 +580,11 @@ impl EditorApp {
                 show(self.find.btn_repl_all, false);
             }
 
-            if !self.find.goto_mode && !self.find.goto_anything_mode && !self.find.git_commit_mode {
+            if !self.find.goto_mode
+                && !self.find.goto_anything_mode
+                && !self.find.git_commit_mode
+                && !self.find.macro_repeat_mode
+            {
                 let _ = MoveWindow(self.find.chk_case, px(x), px(y + 1.0), px(88.0), px(22.0), true);
                 show(self.find.chk_case, true);
                 x += 92.0;
@@ -709,6 +792,8 @@ impl EditorApp {
             &self.bundle,
         );
         self.app_state.add_recent(file_path);
+        self.refresh_menu();
+        self.show_start_page = false;
         self.tabs.push(doc);
         self.active = self.tabs.len() - 1;
         self.update_title();
@@ -773,6 +858,7 @@ impl EditorApp {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| target.clone());
         self.app_state.add_recent(&target);
+        self.refresh_menu();
         let ext_syn = Path::new(&target)
             .extension()
             .and_then(|e| e.to_str())
@@ -781,6 +867,7 @@ impl EditorApp {
         d.path = Some(target);
         d.title = name;
         d.dirty = false;
+        d.mark_saved_lines();
         if save_as || path_opt.is_none() {
             if let Some(syn) = ext_syn {
                 if syn != d.syntax_name {
@@ -885,6 +972,26 @@ impl EditorApp {
         (0.0, 0.0, w.max(100.0), h.max(100.0))
     }
 
+    fn toolbar_height(&self) -> f32 {
+        if self.show_toolbar && !self.focus_mode { TOOLBAR_H } else { 0.0 }
+    }
+
+    fn tabbar_height(&self) -> f32 {
+        if self.show_tabbar && !self.focus_mode { TAB_BAR_H } else { 0.0 }
+    }
+
+    fn statusbar_height(&self) -> f32 {
+        if self.show_statusbar && !self.focus_mode { STATUS_BAR_H } else { 0.0 }
+    }
+
+    fn ruler_height(&self) -> f32 {
+        if self.show_ruler && !self.focus_mode && !self.show_start_page { RULER_H } else { 0.0 }
+    }
+
+    fn minimap_width(&self) -> f32 {
+        if self.show_minimap && !self.focus_mode && !self.show_start_page { MINIMAP_W } else { 0.0 }
+    }
+
     fn dock_width(&self) -> f32 {
         if self.dock_visible && !self.focus_mode { DOCK_W } else { 0.0 }
     }
@@ -894,14 +1001,208 @@ impl EditorApp {
     }
 
     fn editor_top(&self) -> f32 {
-        (if self.focus_mode { 0.0 } else { TAB_BAR_H })
+        self.toolbar_height()
+            + self.tabbar_height()
             + if self.find.visible { FIND_BAR_H } else { 0.0 }
+            + self.ruler_height()
     }
 
     fn editor_height(&self) -> f32 {
         let (_, _, _, h) = self.client_dip();
-        let sb = if self.focus_mode { 0.0 } else { STATUS_BAR_H };
-        (h - self.editor_top() - sb - self.panel_height()).max(self.line_h)
+        (h - self.editor_top() - self.statusbar_height() - self.panel_height()).max(self.line_h)
+    }
+
+    fn refresh_menu(&self) {
+        menu::attach_menu(
+            self.hwnd,
+            &self.bundle.theme_names,
+            &self.bundle.syntax_names,
+            &self.app_state.recent,
+        );
+    }
+
+    fn log_output(&mut self, msg: &str) {
+        let ts = tools::local_datetime_str(false, true);
+        self.output_logs.push(format!("[{}] {}", ts, msg));
+        if self.output_logs.len() > 200 {
+            self.output_logs.remove(0);
+        }
+    }
+
+    fn open_external_url(&mut self, url: &str) {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .creation_flags(0x0800_0000)
+            .spawn();
+        self.log_output(&format!("已在浏览器打开：{}", url));
+    }
+
+    fn open_web_preview(&mut self) {
+        let d = self.doc();
+        let is_md = d.syntax_name.eq_ignore_ascii_case("markdown.mac")
+            || d.title.to_lowercase().ends_with(".md");
+        let html = session::render_preview_html(&d.title, &d.full_text(), is_md, self.theme.dark);
+        let dir = PathBuf::from(r"D:\.temp");
+        let _ = std::fs::create_dir_all(&dir);
+        let out_path = dir.join("miniedit_preview.html");
+        if std::fs::write(&out_path, html.as_bytes()).is_ok() {
+            let p = out_path.to_string_lossy().into_owned();
+            self.open_external_url(&p);
+        }
+    }
+
+    fn save_session_now(&mut self) {
+        let tabs: Vec<session::SessionEntry> = self
+            .tabs
+            .iter()
+            .filter_map(|t| {
+                t.path.as_ref().map(|p| session::SessionEntry {
+                    path: p.clone(),
+                    line: t.caret.line,
+                    col: t.caret.col,
+                })
+            })
+            .collect();
+        let data = session::SessionData {
+            tabs,
+            active: self.active,
+            workspace: self.workspace_dir.as_ref().map(|p| p.to_string_lossy().into_owned()),
+        };
+        let count = data.tabs.len();
+        session::save_session(&data);
+        self.log_output(&format!("会话已保存（{} 个文件）。", count));
+        self.bottom_tab = dock::BottomTab::Output;
+        self.panel_visible = true;
+        self.redraw();
+    }
+
+    fn restore_session_now(&mut self) {
+        let Some(data) = session::load_session() else {
+            rfd::MessageDialog::new().set_title("恢复会话").set_description("尚未保存过会话。").show();
+            return;
+        };
+        if let Some(ref ws) = data.workspace {
+            let wp = PathBuf::from(ws);
+            if wp.exists() {
+                self.workspace_dir = Some(wp);
+                self.refresh_tree();
+                self.refresh_git();
+            }
+        }
+        let mut opened = 0usize;
+        for entry in data.tabs {
+            if Path::new(&entry.path).is_file() {
+                self.open_path(&entry.path);
+                let l = entry.line.min(self.doc().lines.len().saturating_sub(1));
+                let c = entry.col.min(self.doc().lines[l].chars().count());
+                self.doc_mut().move_caret(Pos { line: l, col: c }, false);
+                opened += 1;
+            }
+        }
+        self.show_start_page = false;
+        self.log_output(&format!("已恢复会话（{} 个文件）。", opened));
+        self.redraw();
+    }
+
+    fn show_macro_repeat_bar(&mut self) {
+        self.find.visible = true;
+        self.find.goto_mode = false;
+        self.find.find_in_files_mode = false;
+        self.find.goto_anything_mode = false;
+        self.find.git_commit_mode = false;
+        self.find.macro_repeat_mode = true;
+        self.find.replace_mode = false;
+        unsafe {
+            let w = to_wide("2");
+            let _ = SetWindowTextW(self.find.find_edit, PCWSTR(w.as_ptr()));
+            let _ = SendMessageW(self.find.find_edit, 0x00B1, WPARAM(0), LPARAM(-1));
+        }
+        self.layout_find_bar();
+        unsafe {
+            let _ = SetFocus(self.find.find_edit);
+        }
+        self.redraw();
+    }
+
+    fn replay_macro_times(&mut self, times: usize) {
+        if self.macro_rec.ops().is_empty() || self.replaying_macro {
+            return;
+        }
+        let ops = self.macro_rec.ops().to_vec();
+        self.replaying_macro = true;
+        let n = times.clamp(1, 500);
+        for _ in 0..n {
+            for op in &ops {
+                match op {
+                    macro_rec::MacroOp::Char(s) => {
+                        let ap = self.auto_pair;
+                        self.doc_mut().insert_char_with_autopair(s, ap, now_ms());
+                    }
+                    macro_rec::MacroOp::Key(vk, ctrl, shift, alt) => {
+                        let _ = (ctrl, shift, alt);
+                        self.handle_key(*vk);
+                    }
+                    macro_rec::MacroOp::Command(cmd) => {
+                        self.handle_command(*cmd);
+                    }
+                }
+            }
+        }
+        self.replaying_macro = false;
+        self.ensure_caret_visible();
+        self.update_title();
+        self.log_output(&format!("已回放宏 {} 次（共 {} 步）。", n, ops.len()));
+        self.redraw();
+    }
+
+    fn trigger_autocomplete(&mut self) {
+        let Some((_, _, prefix)) = self.doc().word_at(self.doc().caret) else {
+            self.ac_visible = false;
+            self.redraw();
+            return;
+        };
+        let key = snippets::snippet_key_for_syntax(&self.doc().syntax_name);
+        let mut extra = Vec::new();
+        if let Some(list) = self.snippets.get(key) {
+            for sn in list {
+                extra.push(sn.trigger.clone());
+            }
+        }
+        if let Some(map) = self.calltips.get(key) {
+            for k in map.keys() {
+                extra.push(k.clone());
+            }
+        }
+        let items = self.doc().collect_completions(&prefix, &extra);
+        if items.is_empty() {
+            self.ac_visible = false;
+        } else {
+            self.ac_items = items;
+            self.ac_selected = 0;
+            self.ac_prefix_len = prefix.chars().count();
+            self.ac_visible = true;
+        }
+        self.redraw();
+    }
+
+    fn accept_autocomplete(&mut self) {
+        if !self.ac_visible {
+            return;
+        }
+        let Some(chosen) = self.ac_items.get(self.ac_selected).cloned() else {
+            self.ac_visible = false;
+            return;
+        };
+        let prefix_len = self.ac_prefix_len;
+        let d = self.doc_mut();
+        let start_col = d.caret.col.saturating_sub(prefix_len);
+        d.anchor = Pos { line: d.caret.line, col: start_col };
+        d.insert_str(&chosen, now_ms(), true);
+        self.ac_visible = false;
+        self.ensure_caret_visible();
+        self.update_title();
+        self.redraw();
     }
 
     fn refresh_tree(&mut self) {
@@ -1270,7 +1571,12 @@ impl EditorApp {
     fn wrap_width(&self) -> f32 {
         if self.word_wrap {
             let (_, _, w, _) = self.client_dip();
-            (w - self.dock_width() - GUTTER_W - SCROLLBAR_W - 14.0).max(80.0)
+            let base = (w - self.dock_width() - GUTTER_W - SCROLLBAR_W - self.minimap_width() - 14.0).max(80.0);
+            if self.doc().reading_mode {
+                base.min(780.0)
+            } else {
+                base
+            }
         } else {
             100000.0
         }
@@ -1546,11 +1852,17 @@ impl EditorApp {
         };
         let rt: ID2D1RenderTarget = hwnd_rt.cast().unwrap();
         let (_, _, w, h) = self.client_dip();
+        let tb_h = self.toolbar_height();
+        let tab_h = self.tabbar_height();
+        let rl_h = self.ruler_height();
+        let mm_w = self.minimap_width();
         let dock_w = self.dock_width();
         let panel_h = self.panel_height();
         let ed_top = self.editor_top();
-        let sb_h = if self.focus_mode { 0.0 } else { STATUS_BAR_H };
+        let sb_h = self.statusbar_height();
         let ed_bottom = (h - sb_h - panel_h).max(ed_top);
+        let editor_right = (w - SCROLLBAR_W - mm_w).max(dock_w + GUTTER_W + 40.0);
+        let conflict_count = git::scan_conflicts(&self.doc().lines).len();
 
         let vis = self.doc().visible_rows();
         let fold_starts: HashMap<usize, bool> = self
@@ -1627,7 +1939,6 @@ impl EditorApp {
             let b_border = mk_brush(self.theme.chrome_border);
             let b_tab_active = mk_brush(self.theme.tab_active_bg);
             let b_guide = mk_brush(self.theme.guide);
-            let b_bookmark = mk_brush(Rgb { r: 0.23, g: 0.56, b: 0.96, a: 1.0 });
             let b_brace = mk_brush(self.theme.found.with_alpha(0.18));
 
             // 1. 编辑器区（带裁剪）
@@ -1670,10 +1981,29 @@ impl EditorApp {
                     }
                 }
 
-                // 行号、书签与折叠图标
+                // 行号、修改状态条、书签与折叠图标
                 if let Some(ref gf) = b_gutter_fg {
+                    let st = self.tabs[self.active].line_state.get(*li).copied().unwrap_or(0);
+                    if st == 1 || st == 2 {
+                        let st_col = if st == 1 {
+                            Rgb { r: 0.95, g: 0.62, b: 0.20, a: 0.95 }
+                        } else {
+                            Rgb { r: 0.25, g: 0.72, b: 0.42, a: 0.90 }
+                        };
+                        if let Some(ref stb) = mk_brush(st_col) {
+                            rt.FillRectangle(
+                                &D2D_RECT_F {
+                                    left: dock_w + GUTTER_W - 3.0,
+                                    top: y,
+                                    right: dock_w + GUTTER_W,
+                                    bottom: y + *row_h,
+                                },
+                                stb,
+                            );
+                        }
+                    }
                     if self.tabs[self.active].bookmarks.contains(li) {
-                        if let Some(ref bm) = b_bookmark {
+                        if let Some(ref bm) = mk_brush(self.theme.bookmark_fg) {
                             rt.FillRectangle(
                                 &D2D_RECT_F {
                                     left: dock_w + 2.0,
@@ -1848,6 +2178,46 @@ impl EditorApp {
                     }
                 }
 
+                // 8 色自定义用户标记高亮
+                if !self.tabs[self.active].user_markers.is_empty() {
+                    if let Some(ref layout) = layout_opt {
+                        let line_str = &self.tabs[self.active].lines[*li];
+                        for (mw, cidx) in self.tabs[self.active].user_markers.clone() {
+                            if mw.is_empty() {
+                                continue;
+                            }
+                            let (hbg, _) = self.theme.highlights[cidx.min(7)];
+                            if let Some(ref hb) = mk_brush(hbg.with_alpha(0.70)) {
+                                let mut pos = 0usize;
+                                while let Some(found) = line_str[pos..].find(mw.as_str()) {
+                                    let bs = pos + found;
+                                    let be = bs + mw.len();
+                                    let c0 = line_str[..bs].chars().count();
+                                    let c1 = line_str[..be].chars().count();
+                                    let mut hx0 = 0.0f32;
+                                    let mut hx1 = 0.0f32;
+                                    let mut dy = 0.0f32;
+                                    let mut m = DWRITE_HIT_TEST_METRICS::default();
+                                    let _ = layout.HitTestTextPosition(char_col_to_utf16(line_str, c0), false, &mut hx0, &mut dy, &mut m);
+                                    let _ = layout.HitTestTextPosition(char_col_to_utf16(line_str, c1), false, &mut hx1, &mut dy, &mut m);
+                                    if hx1 > hx0 {
+                                        rt.FillRectangle(
+                                            &D2D_RECT_F {
+                                                left: (dock_w + GUTTER_W + 6.0 + hx0 - scroll_x).max(dock_w + GUTTER_W),
+                                                top: y + 1.0,
+                                                right: (dock_w + GUTTER_W + 6.0 + hx1 - scroll_x).max(dock_w + GUTTER_W),
+                                                bottom: y + self.line_h - 1.0,
+                                            },
+                                            hb,
+                                        );
+                                    }
+                                    pos = be;
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // 文本绘制
                 if let (Some(ref layout), Some(ref fg)) = (layout_opt, &b_fg) {
                     rt.DrawTextLayout(
@@ -1859,6 +2229,32 @@ impl EditorApp {
                         fg,
                         D2D1_DRAW_TEXT_OPTIONS_CLIP,
                     );
+                }
+
+                // URL / mailto 下划线高亮（Ctrl+点击可在浏览器打开）
+                if let (Some(ref layout), Some(ref ub)) = (layout_opt, mk_brush(self.theme.url_fg)) {
+                    let line_str = &self.tabs[self.active].lines[*li];
+                    for (bs, be, _) in Document::find_url_spans(line_str) {
+                        let c0 = line_str[..bs].chars().count();
+                        let c1 = line_str[..be].chars().count();
+                        let mut ux0 = 0.0f32;
+                        let mut ux1 = 0.0f32;
+                        let mut dy0 = 0.0f32;
+                        let mut dy1 = 0.0f32;
+                        let mut m = DWRITE_HIT_TEST_METRICS::default();
+                        let _ = layout.HitTestTextPosition(char_col_to_utf16(line_str, c0), false, &mut ux0, &mut dy0, &mut m);
+                        let _ = layout.HitTestTextPosition(char_col_to_utf16(line_str, c1), false, &mut ux1, &mut dy1, &mut m);
+                        if ux1 > ux0 && (dy1 - dy0).abs() < 2.0 {
+                            let ly = y + dy0 + self.line_h - 2.5;
+                            rt.DrawLine(
+                                D2D_POINT_2F { x: (dock_w + GUTTER_W + 6.0 + ux0 - scroll_x).max(dock_w + GUTTER_W), y: ly },
+                                D2D_POINT_2F { x: (dock_w + GUTTER_W + 6.0 + ux1 - scroll_x).max(dock_w + GUTTER_W), y: ly },
+                                ub,
+                                1.0,
+                                None,
+                            );
+                        }
+                    }
                 }
 
                 // 空白符与行尾符可视化
@@ -1890,10 +2286,16 @@ impl EditorApp {
                     }
                 }
 
-                // 光标（主光标 + 多光标）
+                // 光标（主光标 + 多光标；覆写模式绘制块状光标）
                 let is_extra = self.tabs[self.active].extra_carets.iter().any(|p| p.line == *li);
                 if (*li == caret.line || is_extra) && self.caret_visible {
-                    if let (Some(ref layout), Some(ref cb)) = (layout_opt, &b_caret) {
+                    let is_ovr = self.tabs[self.active].overwrite_mode;
+                    let c_brush = if is_ovr {
+                        mk_brush(self.theme.caret.with_alpha(0.42))
+                    } else {
+                        b_caret.clone()
+                    };
+                    if let (Some(ref layout), Some(ref cb)) = (layout_opt, &c_brush) {
                         let line_str = &self.tabs[self.active].lines[*li];
                         let mut cols = Vec::new();
                         if *li == caret.line {
@@ -1917,11 +2319,12 @@ impl EditorApp {
                             );
                             let draw_x = dock_w + GUTTER_W + 6.0 + cx - scroll_x;
                             if draw_x >= dock_w + GUTTER_W {
+                                let cw = if is_ovr { 8.5 } else { 1.8 };
                                 rt.FillRectangle(
                                     &D2D_RECT_F {
                                         left: draw_x,
                                         top: y + cy + 1.0,
-                                        right: draw_x + 1.8,
+                                        right: draw_x + cw,
                                         bottom: y + cy + self.line_h - 1.0,
                                     },
                                     cb,
@@ -1947,7 +2350,186 @@ impl EditorApp {
             }
             rt.PopAxisAlignedClip();
 
-            // 1.2 右侧垂直滚动条
+            // 分屏副视口（水平上下 / 垂直左右分屏，独立滚动浏览同一文档）
+            if self.split_mode != SplitMode::None && !self.show_start_page {
+                let (sx0, sy0, sx1, sy1) = match self.split_mode {
+                    SplitMode::Vertical => {
+                        let mid = (dock_w + editor_right) * 0.5;
+                        (mid, ed_top, editor_right, ed_bottom)
+                    }
+                    SplitMode::Horizontal => {
+                        let mid = (ed_top + ed_bottom) * 0.5;
+                        (dock_w, mid, editor_right, ed_bottom)
+                    }
+                    SplitMode::None => (0.0, 0.0, 0.0, 0.0),
+                };
+                if let Some(ref bg_b) = mk_brush(self.theme.bg) {
+                    rt.FillRectangle(&D2D_RECT_F { left: sx0, top: sy0, right: sx1, bottom: sy1 }, bg_b);
+                }
+                rt.PushAxisAlignedClip(&D2D_RECT_F { left: sx0, top: sy0, right: sx1, bottom: sy1 }, Default::default());
+                let sp_scroll = self.doc().split_scroll_y;
+                let sp_vis = self.doc().visible_rows();
+                let mut row_idx = 0usize;
+                let first = (sp_scroll / self.line_h).floor().max(0.0) as usize;
+                for &li in sp_vis.iter().skip(first) {
+                    let ry = sy0 + 18.0 + row_idx as f32 * self.line_h;
+                    if ry > sy1 {
+                        break;
+                    }
+                    if let Some(ref gf) = b_gutter_fg {
+                        let ln = to_wide(&format!("{:>4}", li + 1));
+                        rt.DrawText(&ln[..ln.len() - 1], &self.ui_fmt, &D2D_RECT_F { left: sx0 + 4.0, top: ry, right: sx0 + 42.0, bottom: ry + self.line_h }, gf, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
+                    }
+                    if let Some(ref fg) = b_fg {
+                        let lt = to_wide(&self.tabs[self.active].lines[li]);
+                        rt.DrawText(&lt[..lt.len() - 1], &self.code_fmt, &D2D_RECT_F { left: sx0 + 48.0, top: ry, right: sx1 - 6.0, bottom: ry + self.line_h }, fg, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
+                    }
+                    row_idx += 1;
+                }
+                if let Some(ref ch) = b_chrome {
+                    rt.FillRectangle(&D2D_RECT_F { left: sx0, top: sy0, right: sx1, bottom: sy0 + 18.0 }, ch);
+                }
+                if let Some(ref gf) = b_gutter_fg {
+                    let hdr = to_wide(if self.active_pane == 1 { "分屏视图（当前滚轮焦点）" } else { "分屏视图（点击切换滚轮焦点）" });
+                    rt.DrawText(&hdr[..hdr.len() - 1], &self.ui_fmt, &D2D_RECT_F { left: sx0 + 8.0, top: sy0 + 1.0, right: sx1 - 6.0, bottom: sy0 + 18.0 }, gf, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
+                }
+                rt.PopAxisAlignedClip();
+                if let Some(ref bd) = b_border {
+                    if self.split_mode == SplitMode::Vertical {
+                        rt.DrawLine(D2D_POINT_2F { x: sx0, y: sy0 }, D2D_POINT_2F { x: sx0, y: sy1 }, bd, 2.0, None);
+                    } else {
+                        rt.DrawLine(D2D_POINT_2F { x: sx0, y: sy0 }, D2D_POINT_2F { x: sx1, y: sy0 }, bd, 2.0, None);
+                    }
+                }
+            }
+
+            // 1.1 开始页绘制
+            self.start_page_rects.clear();
+            if self.show_start_page {
+                if let Some(ref bg_b) = mk_brush(self.theme.bg) {
+                    rt.FillRectangle(&D2D_RECT_F { left: dock_w, top: ed_top, right: w, bottom: ed_bottom }, bg_b);
+                }
+                let ox = dock_w + 48.0;
+                let mut oy = ed_top + 36.0;
+                if let Some(ref fg) = b_fg {
+                    let title = to_wide("MiniEdit 2.2.0 — 轻量原生代码编辑器");
+                    rt.DrawText(&title[..title.len() - 1], &self.code_fmt, &D2D_RECT_F { left: ox, top: oy, right: w - 40.0, bottom: oy + 28.0 }, fg, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
+                }
+                oy += 36.0;
+                let cards: [(&str, usize); 5] = [
+                    ("新建空白文件", menu::ID_FILE_NEW),
+                    ("打开文件...", menu::ID_FILE_OPEN),
+                    ("打开文件夹...", menu::ID_FILE_OPEN_WORKSPACE),
+                    ("恢复上次会话", menu::ID_SESSION_RESTORE),
+                    ("切换深/浅主题", menu::ID_VIEW_TOGGLE_DARK),
+                ];
+                let mut cx = ox;
+                for (lbl, cmd) in cards {
+                    let cw = 116.0f32;
+                    let ch_h = 34.0f32;
+                    if let Some(ref ch) = b_chrome {
+                        rt.FillRectangle(&D2D_RECT_F { left: cx, top: oy, right: cx + cw, bottom: oy + ch_h }, ch);
+                    }
+                    if let Some(ref bd) = b_border {
+                        rt.DrawRectangle(&D2D_RECT_F { left: cx, top: oy, right: cx + cw, bottom: oy + ch_h }, bd, 1.0, None);
+                    }
+                    if let Some(ref fg) = b_fg {
+                        let wl = to_wide(lbl);
+                        rt.DrawText(&wl[..wl.len() - 1], &self.ui_fmt, &D2D_RECT_F { left: cx + 10.0, top: oy + 8.0, right: cx + cw - 6.0, bottom: oy + ch_h }, fg, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
+                    }
+                    self.start_page_rects.push((cx, oy, cx + cw, oy + ch_h, StartAction::Cmd(cmd)));
+                    cx += cw + 12.0;
+                }
+                oy += 58.0;
+                if let Some(ref fg) = b_fg {
+                    let rh = to_wide("最近的文件");
+                    rt.DrawText(&rh[..rh.len() - 1], &self.ui_fmt, &D2D_RECT_F { left: ox, top: oy, right: ox + 300.0, bottom: oy + 22.0 }, fg, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
+                    oy += 26.0;
+                    for p in self.app_state.recent.iter().take(10) {
+                        let wp = to_wide(p);
+                        rt.DrawText(&wp[..wp.len() - 1], &self.ui_fmt, &D2D_RECT_F { left: ox + 8.0, top: oy + 2.0, right: w - 48.0, bottom: oy + 22.0 }, fg, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
+                        self.start_page_rects.push((ox, oy, w - 48.0, oy + 22.0, StartAction::OpenPath(p.clone())));
+                        oy += 24.0;
+                    }
+                }
+            }
+
+            // 1.15 代码缩略图 (MiniMap)
+            if mm_w > 0.0 {
+                let mm_x = w - SCROLLBAR_W - mm_w;
+                if let Some(ref ch) = b_chrome {
+                    rt.FillRectangle(&D2D_RECT_F { left: mm_x, top: ed_top, right: mm_x + mm_w, bottom: ed_bottom }, ch);
+                }
+                if let Some(ref bd) = b_border {
+                    rt.DrawLine(D2D_POINT_2F { x: mm_x, y: ed_top }, D2D_POINT_2F { x: mm_x, y: ed_bottom }, bd, 1.0, None);
+                }
+                let lines = &self.tabs[self.active].lines;
+                let total_lines = lines.len().max(1);
+                let ed_h = (ed_bottom - ed_top).max(1.0);
+                let step = (ed_h / total_lines as f32).clamp(1.2, 3.5);
+                let max_draw = (ed_h / step).ceil() as usize;
+                let line_col = if self.theme.dark {
+                    Rgb { r: 0.62, g: 0.66, b: 0.74, a: 0.55 }
+                } else {
+                    Rgb { r: 0.35, g: 0.39, b: 0.45, a: 0.45 }
+                };
+                if let Some(ref lb) = mk_brush(line_col) {
+                    for (i, ln) in lines.iter().take(max_draw).enumerate() {
+                        let t = ln.trim();
+                        if t.is_empty() {
+                            continue;
+                        }
+                        let ind = (ln.len() - ln.trim_start().len()).min(24) as f32 * 0.9;
+                        let len_w = (t.chars().count() as f32 * 0.85).min(mm_w - 8.0 - ind);
+                        let ry = ed_top + i as f32 * step;
+                        rt.FillRectangle(&D2D_RECT_F { left: mm_x + 4.0 + ind, top: ry, right: mm_x + 4.0 + ind + len_w.max(2.0), bottom: ry + (step - 0.5).max(1.0) }, lb);
+                    }
+                }
+                let total_h = self.total_content_height().max(ed_h);
+                let view_frac = (ed_h / total_h).clamp(0.05, 1.0);
+                let top_frac = (self.doc().scroll_y / total_h).clamp(0.0, 1.0 - view_frac);
+                let vy0 = ed_top + top_frac * ed_h;
+                let vy1 = (vy0 + view_frac * ed_h).min(ed_bottom);
+                if let Some(ref vb) = mk_brush(self.theme.sel_bg.with_alpha(0.32)) {
+                    rt.FillRectangle(&D2D_RECT_F { left: mm_x + 1.0, top: vy0, right: mm_x + mm_w - 1.0, bottom: vy1 }, vb);
+                }
+            }
+
+            // 1.3 横向列标尺 (Ruler)
+            if rl_h > 0.0 {
+                let ry = ed_top - rl_h;
+                if let Some(ref rb) = mk_brush(self.theme.ruler_bg) {
+                    rt.FillRectangle(&D2D_RECT_F { left: dock_w, top: ry, right: w, bottom: ed_top }, rb);
+                }
+                if let Some(ref bd) = b_border {
+                    rt.DrawLine(D2D_POINT_2F { x: dock_w, y: ed_top - 0.5 }, D2D_POINT_2F { x: w, y: ed_top - 0.5 }, bd, 1.0, None);
+                }
+                if let Some(ref rf) = mk_brush(self.theme.ruler_fg) {
+                    let cw = (14.0 + self.zoom as f32).max(9.0) * 0.55;
+                    let max_cols = (((editor_right - dock_w - GUTTER_W) / cw) as usize).min(240);
+                    for col in 0..=max_cols {
+                        let rx = dock_w + GUTTER_W + 6.0 + col as f32 * cw - scroll_x;
+                        if rx < dock_w + GUTTER_W || rx > editor_right {
+                            continue;
+                        }
+                        if col % 10 == 0 {
+                            rt.DrawLine(D2D_POINT_2F { x: rx, y: ed_top - 10.0 }, D2D_POINT_2F { x: rx, y: ed_top }, rf, 1.0, None);
+                            let lbl = to_wide(&col.to_string());
+                            rt.DrawText(&lbl[..lbl.len() - 1], &self.ui_fmt, &D2D_RECT_F { left: rx + 2.0, top: ry + 1.0, right: rx + 30.0, bottom: ed_top - 2.0 }, rf, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
+                        } else if col % 5 == 0 {
+                            rt.DrawLine(D2D_POINT_2F { x: rx, y: ed_top - 6.0 }, D2D_POINT_2F { x: rx, y: ed_top }, rf, 1.0, None);
+                        }
+                    }
+                    let cur_rx = dock_w + GUTTER_W + 6.0 + caret.col as f32 * cw - scroll_x;
+                    if cur_rx >= dock_w + GUTTER_W && cur_rx <= editor_right {
+                        if let Some(ref cb) = mk_brush(self.theme.url_fg) {
+                            rt.DrawLine(D2D_POINT_2F { x: cur_rx, y: ry }, D2D_POINT_2F { x: cur_rx, y: ed_top }, cb, 2.0, None);
+                        }
+                    }
+                }
+            }
+
+            // 1.2 右侧垂直滚动条（独立于停靠侧栏，始终可见）
             if let Some((sb_x, sb_top, thumb_y, thumb_h, _)) = self.vscroll_thumb_rect() {
                 if let Some(ref ch) = b_chrome {
                     rt.FillRectangle(
@@ -1976,16 +2558,17 @@ impl EditorApp {
                 }
             }
 
-            // 1.5 停靠侧栏绘制
+            // 1.5 停靠侧栏绘制（7 标签：文件/打开/大纲/书签/片段/收藏/Git）
             if dock_w > 0.0 {
+                let d_top = ed_top - rl_h;
                 if let Some(ref ch) = b_chrome {
                     rt.FillRectangle(
-                        &D2D_RECT_F { left: 0.0, top: ed_top, right: dock_w, bottom: ed_bottom },
+                        &D2D_RECT_F { left: 0.0, top: d_top, right: dock_w, bottom: ed_bottom },
                         ch,
                     );
                 }
                 rt.PushAxisAlignedClip(
-                    &D2D_RECT_F { left: 0.0, top: ed_top, right: dock_w, bottom: ed_bottom },
+                    &D2D_RECT_F { left: 0.0, top: d_top, right: dock_w, bottom: ed_bottom },
                     Default::default(),
                 );
                 let labels = [
@@ -1994,14 +2577,15 @@ impl EditorApp {
                     ("大纲", dock::DockTab::Outline),
                     ("书签", dock::DockTab::Bookmarks),
                     ("片段", dock::DockTab::Snippets),
+                    ("收藏", dock::DockTab::Favorites),
                     ("Git", dock::DockTab::Git),
                 ];
-                let bw = dock_w / 6.0;
+                let bw = dock_w / 7.0;
                 for (i, (lbl, kind)) in labels.iter().enumerate() {
                     let bx = i as f32 * bw;
                     if self.dock_tab == *kind {
                         if let Some(ref ta) = b_tab_active {
-                            rt.FillRectangle(&D2D_RECT_F { left: bx, top: ed_top, right: bx + bw, bottom: ed_top + 26.0 }, ta);
+                            rt.FillRectangle(&D2D_RECT_F { left: bx, top: d_top, right: bx + bw, bottom: d_top + 26.0 }, ta);
                         }
                     }
                     if let Some(ref fg) = b_fg {
@@ -2009,14 +2593,14 @@ impl EditorApp {
                         rt.DrawText(
                             &wlbl[..wlbl.len() - 1],
                             &self.ui_fmt,
-                            &D2D_RECT_F { left: bx + 4.0, top: ed_top + 4.0, right: bx + bw - 2.0, bottom: ed_top + 24.0 },
+                            &D2D_RECT_F { left: bx + 3.0, top: d_top + 4.0, right: bx + bw - 1.0, bottom: d_top + 24.0 },
                             fg,
                             D2D1_DRAW_TEXT_OPTIONS_CLIP,
                             Default::default(),
                         );
                     }
                 }
-                let list_top = ed_top + 28.0;
+                let list_top = d_top + 28.0;
                 let row_h = 22.0f32;
                 let skip = (self.dock_scroll / row_h).floor().max(0.0) as usize;
                 let mut rows_txt: Vec<String> = Vec::new();
@@ -2055,6 +2639,16 @@ impl EditorApp {
                         if let Some(list) = self.snippets.get(key) {
                             for sn in list {
                                 rows_txt.push(format!("{} [{}]", sn.title, sn.trigger));
+                            }
+                        }
+                    }
+                    dock::DockTab::Favorites => {
+                        if self.app_state.favorites.is_empty() {
+                            rows_txt.push("  (文件->收藏当前文件)".into());
+                        } else {
+                            for f in &self.app_state.favorites {
+                                let name = Path::new(f).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| f.clone());
+                                rows_txt.push(format!("★ {}", name));
                             }
                         }
                     }
@@ -2098,40 +2692,11 @@ impl EditorApp {
                 }
                 rt.PopAxisAlignedClip();
                 if let Some(ref bd) = b_border {
-                    rt.DrawLine(D2D_POINT_2F { x: dock_w, y: ed_top }, D2D_POINT_2F { x: dock_w, y: ed_bottom }, bd, 1.0, None);
+                    rt.DrawLine(D2D_POINT_2F { x: dock_w, y: d_top }, D2D_POINT_2F { x: dock_w, y: ed_bottom }, bd, 1.0, None);
                 }
             }
 
-            // 1.2 右侧垂直滚动条（独立于停靠侧栏，始终可见）
-            if let Some((sb_x, sb_top, thumb_y, thumb_h, _)) = self.vscroll_thumb_rect() {
-                if let Some(ref ch) = b_chrome {
-                    rt.FillRectangle(
-                        &D2D_RECT_F { left: sb_x, top: sb_top, right: w, bottom: ed_bottom },
-                        ch,
-                    );
-                }
-                if let Some(ref bd) = b_border {
-                    rt.DrawLine(D2D_POINT_2F { x: sb_x, y: sb_top }, D2D_POINT_2F { x: sb_x, y: ed_bottom }, bd, 1.0, None);
-                }
-                let thumb_color = if self.theme.dark {
-                    Rgb { r: 0.45, g: 0.46, b: 0.49, a: 0.75 }
-                } else {
-                    Rgb { r: 0.62, g: 0.64, b: 0.68, a: 0.75 }
-                };
-                if let Some(ref tb) = mk_brush(thumb_color) {
-                    rt.FillRectangle(
-                        &D2D_RECT_F {
-                            left: sb_x + 2.5,
-                            top: thumb_y + 1.0,
-                            right: w - 2.5,
-                            bottom: thumb_y + thumb_h - 1.0,
-                        },
-                        tb,
-                    );
-                }
-            }
-
-            // 1.8 底部结果面板绘制
+            // 1.8 底部双模式面板（搜索结果 / 输出窗口）
             if panel_h > 0.0 {
                 let p_top = ed_bottom;
                 let p_bot = (h - sb_h).max(p_top);
@@ -2141,227 +2706,271 @@ impl EditorApp {
                 if let Some(ref bd) = b_border {
                     rt.DrawLine(D2D_POINT_2F { x: 0.0, y: p_top }, D2D_POINT_2F { x: w, y: p_top }, bd, 1.0, None);
                 }
+                if self.bottom_tab == dock::BottomTab::Search {
+                    if let Some(ref ta) = b_tab_active {
+                        rt.FillRectangle(&D2D_RECT_F { left: 6.0, top: p_top + 1.0, right: 120.0, bottom: p_top + 24.0 }, ta);
+                    }
+                } else if let Some(ref ta) = b_tab_active {
+                    rt.FillRectangle(&D2D_RECT_F { left: 124.0, top: p_top + 1.0, right: 210.0, bottom: p_top + 24.0 }, ta);
+                }
                 if let Some(ref fg) = b_fg {
-                    let hdr = format!("搜索结果（{} 条）                                    [关闭 ×]", self.search_hits.len());
-                    let hw = to_wide(&hdr);
-                    rt.DrawText(
-                        &hw[..hw.len() - 1],
-                        &self.ui_fmt,
-                        &D2D_RECT_F { left: 10.0, top: p_top + 4.0, right: w - 10.0, bottom: p_top + 24.0 },
-                        fg,
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        Default::default(),
-                    );
+                    let s_lbl = to_wide(&format!("搜索结果 ({})", self.search_hits.len()));
+                    rt.DrawText(&s_lbl[..s_lbl.len() - 1], &self.ui_fmt, &D2D_RECT_F { left: 12.0, top: p_top + 4.0, right: 118.0, bottom: p_top + 24.0 }, fg, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
+                    let o_lbl = to_wide(&format!("输出 ({})", self.output_logs.len()));
+                    rt.DrawText(&o_lbl[..o_lbl.len() - 1], &self.ui_fmt, &D2D_RECT_F { left: 132.0, top: p_top + 4.0, right: 208.0, bottom: p_top + 24.0 }, fg, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
+                    let c_lbl = to_wide("[关闭 ×]");
+                    rt.DrawText(&c_lbl[..c_lbl.len() - 1], &self.ui_fmt, &D2D_RECT_F { left: w - 68.0, top: p_top + 4.0, right: w - 8.0, bottom: p_top + 24.0 }, fg, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
+
                     let row_h = 20.0f32;
                     let skip = (self.panel_scroll / row_h).floor().max(0.0) as usize;
-                    for (idx, hit) in self.search_hits.iter().skip(skip).enumerate() {
-                        let ry = p_top + 26.0 + idx as f32 * row_h;
-                        if ry > p_bot {
-                            break;
+                    if self.bottom_tab == dock::BottomTab::Search {
+                        for (idx, hit) in self.search_hits.iter().skip(skip).enumerate() {
+                            let ry = p_top + 26.0 + idx as f32 * row_h;
+                            if ry > p_bot {
+                                break;
+                            }
+                            let line_txt = format!("{}:{}: {}", hit.file_name, hit.line + 1, hit.preview);
+                            let lw = to_wide(&line_txt);
+                            rt.DrawText(&lw[..lw.len() - 1], &self.ui_fmt, &D2D_RECT_F { left: 12.0, top: ry + 1.0, right: w - 12.0, bottom: ry + row_h }, fg, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
                         }
-                        let line_txt = format!("{}:{}: {}", hit.file_name, hit.line + 1, hit.preview);
-                        let lw = to_wide(&line_txt);
+                    } else {
+                        for (idx, msg) in self.output_logs.iter().rev().skip(skip).enumerate() {
+                            let ry = p_top + 26.0 + idx as f32 * row_h;
+                            if ry > p_bot {
+                                break;
+                            }
+                            let lw = to_wide(msg);
+                            rt.DrawText(&lw[..lw.len() - 1], &self.ui_fmt, &D2D_RECT_F { left: 12.0, top: ry + 1.0, right: w - 12.0, bottom: ry + row_h }, fg, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
+                        }
+                    }
+                }
+            }
+
+            // 1.9 主工具条绘制
+            self.toolbar_rects.clear();
+            self.toolbar_seps.clear();
+            if tb_h > 0.0 {
+                if let Some(ref ch) = b_chrome {
+                    rt.FillRectangle(&D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: tb_h }, ch);
+                }
+                let (rects, seps) = toolbar::layout_toolbar(w);
+                if let Some(ref bd) = b_border {
+                    for sx in &seps {
+                        rt.DrawLine(D2D_POINT_2F { x: *sx, y: 6.0 }, D2D_POINT_2F { x: *sx, y: tb_h - 6.0 }, bd, 1.0, None);
+                    }
+                    rt.DrawLine(D2D_POINT_2F { x: 0.0, y: tb_h - 0.5 }, D2D_POINT_2F { x: w, y: tb_h - 0.5 }, bd, 1.0, None);
+                }
+                for r in &rects {
+                    let hovered = self.hover_tool_id == Some(r.id);
+                    let active = (r.id == menu::ID_VIEW_WORD_WRAP && self.word_wrap)
+                        || (r.id == menu::ID_VIEW_MINIMAP && self.show_minimap)
+                        || (r.id == menu::ID_VIEW_RULER && self.show_ruler)
+                        || (r.id == menu::ID_VIEW_SPLIT_V && self.split_mode != SplitMode::None)
+                        || (r.id == menu::ID_VIEW_TOGGLE_DARK && self.theme.dark)
+                        || (r.id == menu::ID_DOCK_TOGGLE && self.dock_visible)
+                        || (r.id == menu::ID_VIEW_STARTPAGE && self.show_start_page)
+                        || (r.id == menu::ID_MACRO_RECORD && self.macro_rec.recording);
+                    if hovered || active {
+                        let fill_c = if r.id == menu::ID_MACRO_RECORD && self.macro_rec.recording {
+                            Rgb { r: 0.85, g: 0.22, b: 0.22, a: 0.35 }
+                        } else if hovered {
+                            self.theme.sel_bg.with_alpha(0.55)
+                        } else {
+                            self.theme.sel_bg.with_alpha(0.28)
+                        };
+                        if let Some(ref fb) = mk_brush(fill_c) {
+                            rt.FillRectangle(&D2D_RECT_F { left: r.x0, top: 3.0, right: r.x1, bottom: tb_h - 3.0 }, fb);
+                        }
+                        if let Some(ref bd) = b_border {
+                            rt.DrawRectangle(&D2D_RECT_F { left: r.x0, top: 3.0, right: r.x1, bottom: tb_h - 3.0 }, bd, 1.0, None);
+                        }
+                    }
+                    if let Some(ref fg) = b_fg {
+                        let wi = to_wide(r.icon);
+                        let pad = if r.icon.len() >= 3 && r.icon.is_ascii() { 4.0 } else { 6.5 };
+                        rt.DrawText(&wi[..wi.len() - 1], &self.ui_fmt, &D2D_RECT_F { left: r.x0 + pad, top: 6.0, right: r.x1 - 1.0, bottom: tb_h - 3.0 }, fg, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
+                    }
+                }
+                self.toolbar_rects = rects;
+                self.toolbar_seps = seps;
+            }
+
+            // 2. 顶部标签栏
+            self.tab_rects.clear();
+            if tab_h > 0.0 {
+                if let Some(ref ch) = b_chrome {
+                    rt.FillRectangle(
+                        &D2D_RECT_F { left: 0.0, top: tb_h, right: w, bottom: tb_h + tab_h },
+                        ch,
+                    );
+                }
+                let mut tx = 4.0f32;
+                for (idx, t) in self.tabs.iter().enumerate() {
+                    let title_txt = format!("{}{}", if t.dirty { "● " } else { "" }, t.title);
+                    let title_w16: Vec<u16> = title_txt.encode_utf16().collect();
+                    let mut text_w = title_txt.chars().count() as f32 * 8.0;
+                    if let Ok(tl) = self.dwrite.CreateTextLayout(&title_w16, &self.ui_fmt, 400.0, tab_h) {
+                        let mut tm = Default::default();
+                        if tl.GetMetrics(&mut tm).is_ok() {
+                            text_w = tm.widthIncludingTrailingWhitespace;
+                        }
+                    }
+                    let tw = (text_w + 40.0).clamp(84.0, 210.0);
+                    if idx == self.active {
+                        if let Some(ref ta) = b_tab_active {
+                            rt.FillRectangle(
+                                &D2D_RECT_F { left: tx, top: tb_h + 2.0, right: tx + tw, bottom: tb_h + tab_h },
+                                ta,
+                            );
+                        }
+                    }
+                    if let Some(ref fg) = b_fg {
+                        let lw = to_wide(&title_txt);
                         rt.DrawText(
                             &lw[..lw.len() - 1],
                             &self.ui_fmt,
-                            &D2D_RECT_F { left: 12.0, top: ry + 1.0, right: w - 12.0, bottom: ry + row_h },
+                            &D2D_RECT_F { left: tx + 10.0, top: tb_h + 6.0, right: tx + tw - 24.0, bottom: tb_h + tab_h - 2.0 },
+                            fg,
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                            Default::default(),
+                        );
+                        let xw = to_wide("×");
+                        rt.DrawText(
+                            &xw[..xw.len() - 1],
+                            &self.ui_fmt,
+                            &D2D_RECT_F { left: tx + tw - 18.0, top: tb_h + 5.5, right: tx + tw - 4.0, bottom: tb_h + tab_h - 2.0 },
                             fg,
                             D2D1_DRAW_TEXT_OPTIONS_CLIP,
                             Default::default(),
                         );
                     }
-                }
-            }
-
-            // 2. 顶部标签栏
-            if let Some(ref ch) = b_chrome {
-                rt.FillRectangle(
-                    &D2D_RECT_F {
-                        left: 0.0,
-                        top: 0.0,
-                        right: w,
-                        bottom: TAB_BAR_H,
-                    },
-                    ch,
-                );
-            }
-            self.tab_rects.clear();
-            let mut tx = 4.0f32;
-            for (idx, t) in self.tabs.iter().enumerate() {
-                let title_txt = format!("{}{}", if t.dirty { "● " } else { "" }, t.title);
-                let title_w16: Vec<u16> = title_txt.encode_utf16().collect();
-                let mut text_w = title_txt.chars().count() as f32 * 8.0;
-                if let Ok(tl) = self.dwrite.CreateTextLayout(&title_w16, &self.ui_fmt, 400.0, TAB_BAR_H) {
-                    let mut tm = Default::default();
-                    if tl.GetMetrics(&mut tm).is_ok() {
-                        text_w = tm.widthIncludingTrailingWhitespace;
-                    }
-                }
-                let tw = (text_w + 40.0).clamp(84.0, 210.0);
-                if idx == self.active {
-                    if let Some(ref ta) = b_tab_active {
-                        rt.FillRectangle(
-                            &D2D_RECT_F {
-                                left: tx,
-                                top: 2.0,
-                                right: tx + tw,
-                                bottom: TAB_BAR_H,
-                            },
-                            ta,
+                    if let Some(ref bd) = b_border {
+                        rt.DrawLine(
+                            D2D_POINT_2F { x: tx + tw, y: tb_h + 5.0 },
+                            D2D_POINT_2F { x: tx + tw, y: tb_h + tab_h - 5.0 },
+                            bd,
+                            1.0,
+                            None,
                         );
                     }
+                    self.tab_rects.push((tx, tx + tw, idx));
+                    tx += tw + 2.0;
                 }
+                self.plus_rect = (tx + 2.0, tx + 28.0);
                 if let Some(ref fg) = b_fg {
-                    let lw = to_wide(&title_txt);
+                    let pw = to_wide("+");
                     rt.DrawText(
-                        &lw[..lw.len() - 1],
+                        &pw[..pw.len() - 1],
                         &self.ui_fmt,
-                        &D2D_RECT_F {
-                            left: tx + 10.0,
-                            top: 6.0,
-                            right: tx + tw - 24.0,
-                            bottom: TAB_BAR_H - 2.0,
-                        },
-                        fg,
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        Default::default(),
-                    );
-                    let xw = to_wide("×");
-                    rt.DrawText(
-                        &xw[..xw.len() - 1],
-                        &self.ui_fmt,
-                        &D2D_RECT_F {
-                            left: tx + tw - 18.0,
-                            top: 5.5,
-                            right: tx + tw - 4.0,
-                            bottom: TAB_BAR_H - 2.0,
-                        },
+                        &D2D_RECT_F { left: tx + 9.0, top: tb_h + 5.0, right: tx + 28.0, bottom: tb_h + tab_h - 2.0 },
                         fg,
                         D2D1_DRAW_TEXT_OPTIONS_CLIP,
                         Default::default(),
                     );
                 }
                 if let Some(ref bd) = b_border {
-                    rt.DrawLine(
-                        D2D_POINT_2F { x: tx + tw, y: 5.0 },
-                        D2D_POINT_2F { x: tx + tw, y: TAB_BAR_H - 5.0 },
-                        bd,
-                        1.0,
-                        None,
-                    );
+                    rt.DrawLine(D2D_POINT_2F { x: 0.0, y: tb_h + tab_h }, D2D_POINT_2F { x: w, y: tb_h + tab_h }, bd, 1.0, None);
                 }
-                self.tab_rects.push((tx, tx + tw, idx));
-                tx += tw + 2.0;
-            }
-            self.plus_rect = (tx + 2.0, tx + 28.0);
-            if let Some(ref fg) = b_fg {
-                let pw = to_wide("+");
-                rt.DrawText(
-                    &pw[..pw.len() - 1],
-                    &self.ui_fmt,
-                    &D2D_RECT_F {
-                        left: tx + 9.0,
-                        top: 5.0,
-                        right: tx + 28.0,
-                        bottom: TAB_BAR_H - 2.0,
-                    },
-                    fg,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    Default::default(),
-                );
             }
 
             // 查找栏底色
             if self.find.visible {
                 if let Some(ref ch) = b_chrome {
                     rt.FillRectangle(
-                        &D2D_RECT_F {
-                            left: 0.0,
-                            top: TAB_BAR_H,
-                            right: w,
-                            bottom: TAB_BAR_H + FIND_BAR_H,
-                        },
+                        &D2D_RECT_F { left: 0.0, top: tb_h + tab_h, right: w, bottom: tb_h + tab_h + FIND_BAR_H },
                         ch,
                     );
                 }
             }
 
-            // 3. 底部状态栏
-            if !self.focus_mode {
-            let st_top = (h - STATUS_BAR_H).max(0.0);
-            if let Some(ref ch) = b_chrome {
-                rt.FillRectangle(
-                    &D2D_RECT_F {
-                        left: 0.0,
-                        top: st_top,
-                        right: w,
-                        bottom: h,
-                    },
-                    ch,
-                );
-            }
-            if let Some(ref bd) = b_border {
-                rt.DrawLine(
-                    D2D_POINT_2F { x: 0.0, y: st_top },
-                    D2D_POINT_2F { x: w, y: st_top },
-                    bd,
-                    1.0,
-                    None,
-                );
-                rt.DrawLine(
-                    D2D_POINT_2F { x: 0.0, y: TAB_BAR_H },
-                    D2D_POINT_2F { x: w, y: TAB_BAR_H },
-                    bd,
-                    1.0,
-                    None,
-                );
-            }
-            if let Some(ref fg) = b_fg {
-                let d = self.doc();
-                let syn = d.syntax_name.strip_suffix(".mac").unwrap_or(&d.syntax_name);
-                let th = menu::theme_display_name(&self.theme.name);
-                let tip = d
-                    .word_at(d.caret)
-                    .and_then(|(_, _, w)| {
-                        let k = snippets::snippet_key_for_syntax(&d.syntax_name);
-                        self.calltips.get(k).and_then(|m| m.get(&w.to_lowercase()))
-                    })
-                    .map(|sig| format!("   |   提示: {}", sig))
-                    .unwrap_or_default();
-                let sel_info = match d.selection_stats() {
-                    Some((chars, lines)) if lines > 1 => {
-                        format!("（已选 {} 字符, {} 行）", chars, lines)
+            // 2.5 代码自动补全悬浮弹窗
+            if self.ac_visible && !self.ac_items.is_empty() && !self.show_start_page {
+                let (cx, csy) = self.caret_xy(caret.line, caret.col);
+                let cy = self.visual_y_of_line(caret.line) + csy;
+                let px = (dock_w + GUTTER_W + 6.0 + cx - scroll_x).clamp(dock_w + GUTTER_W, (w - 210.0).max(dock_w + GUTTER_W));
+                let py = (ed_top + cy - scroll_y + self.line_h + 2.0).min((ed_bottom - 180.0).max(ed_top));
+                let pw = 200.0f32;
+                let rh = 20.0f32;
+                let ph = (self.ac_items.len() as f32 * rh + 4.0).min(180.0);
+                if let Some(ref ch) = b_chrome {
+                    rt.FillRectangle(&D2D_RECT_F { left: px, top: py, right: px + pw, bottom: py + ph }, ch);
+                }
+                if let Some(ref bd) = b_border {
+                    rt.DrawRectangle(&D2D_RECT_F { left: px, top: py, right: px + pw, bottom: py + ph }, bd, 1.0, None);
+                }
+                for (idx, it) in self.ac_items.iter().take(8).enumerate() {
+                    let ry = py + 2.0 + idx as f32 * rh;
+                    if idx == self.ac_selected {
+                        if let Some(ref sb) = b_sel {
+                            rt.FillRectangle(&D2D_RECT_F { left: px + 1.0, top: ry, right: px + pw - 1.0, bottom: ry + rh }, sb);
+                        }
                     }
-                    Some((chars, _)) => format!("（已选 {} 字符）", chars),
-                    None => String::new(),
-                };
-                let status = format!(
-                    "行 {}, 列 {}{}   |   {}   |   {}   |   语法: {}   |   主题: {}   |   字号: {}px{}",
-                    d.caret.line + 1,
-                    d.caret.col + 1,
-                    sel_info,
-                    text::label(&d.encoding),
-                    d.eol,
-                    syn,
-                    th,
-                    (14 + self.zoom).max(9),
-                    tip
-                );
-                let sw = to_wide(&status);
-                rt.DrawText(
-                    &sw[..sw.len() - 1],
-                    &self.ui_fmt,
-                    &D2D_RECT_F {
-                        left: 10.0,
-                        top: st_top + 4.0,
-                        right: w - 10.0,
-                        bottom: h - 2.0,
-                    },
-                    fg,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    Default::default(),
-                );
+                    if let Some(ref fg) = b_fg {
+                        let wi = to_wide(it);
+                        rt.DrawText(&wi[..wi.len() - 1], &self.code_fmt, &D2D_RECT_F { left: px + 8.0, top: ry + 1.0, right: px + pw - 6.0, bottom: ry + rh }, fg, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
+                    }
+                }
             }
+
+            // 3. 底部交互式分区状态栏
+            self.status_hits.clear();
+            if sb_h > 0.0 {
+                let st_top = (h - sb_h).max(0.0);
+                if let Some(ref ch) = b_chrome {
+                    rt.FillRectangle(&D2D_RECT_F { left: 0.0, top: st_top, right: w, bottom: h }, ch);
+                }
+                if let Some(ref bd) = b_border {
+                    rt.DrawLine(D2D_POINT_2F { x: 0.0, y: st_top }, D2D_POINT_2F { x: w, y: st_top }, bd, 1.0, None);
+                }
+                if let Some(ref fg) = b_fg {
+                    let (segs, left_txt) = {
+                        let d = self.doc();
+                        let syn = d.syntax_name.strip_suffix(".mac").unwrap_or(&d.syntax_name);
+                        let th = menu::theme_display_name(&self.theme.name);
+                        let segs: [(String, usize, f32); 6] = [
+                            (if d.overwrite_mode { "OVR".into() } else { "INS".into() }, menu::ID_EDIT_OVERWRITE, 44.0),
+                            (d.eol.clone(), menu::ID_EOL_LF, 48.0),
+                            (text::label(&d.encoding).into(), menu::ID_FILE_RELOAD_UTF8, 76.0),
+                            (format!("语法: {}", syn), menu::ID_FIND_GOTO_ANYTHING, 108.0),
+                            (th, menu::ID_VIEW_TOGGLE_DARK, 84.0),
+                            (format!("{}px", (14 + self.zoom).max(9)), menu::ID_VIEW_ZOOM_RESET, 46.0),
+                        ];
+                        let left_txt = if !self.hover_tool_tip.is_empty() {
+                            self.hover_tool_tip.clone()
+                        } else {
+                            let tip = d
+                                .word_at(d.caret)
+                                .and_then(|(_, _, w)| {
+                                    let k = snippets::snippet_key_for_syntax(&d.syntax_name);
+                                    self.calltips.get(k).and_then(|m| m.get(&w.to_lowercase()))
+                                })
+                                .map(|sig| format!("   |   {}", sig))
+                                .unwrap_or_default();
+                            let sel_info = match d.selection_stats() {
+                                Some((chars, lines)) if lines > 1 => format!("（已选 {} 字符, {} 行）", chars, lines),
+                                Some((chars, _)) => format!("（已选 {} 字符）", chars),
+                                None => String::new(),
+                            };
+                            let rec_badge = if self.macro_rec.recording { "  [● 录制宏]" } else { "" };
+                            let cf_badge = if conflict_count > 0 { format!("  [⚠ {} 处冲突]", conflict_count) } else { String::new() };
+                            format!("行 {}, 列 {}{}{}{}{}", d.caret.line + 1, d.caret.col + 1, sel_info, rec_badge, cf_badge, tip)
+                        };
+                        (segs, left_txt)
+                    };
+                    let mut rx = w - 6.0;
+                    for (txt, cmd, sw) in segs.iter().rev() {
+                        let x0 = (rx - sw).max(200.0);
+                        let wt = to_wide(txt);
+                        rt.DrawText(&wt[..wt.len() - 1], &self.ui_fmt, &D2D_RECT_F { left: x0 + 4.0, top: st_top + 4.0, right: rx - 2.0, bottom: h - 2.0 }, fg, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
+                        if let Some(ref bd) = b_border {
+                            rt.DrawLine(D2D_POINT_2F { x: x0, y: st_top + 4.0 }, D2D_POINT_2F { x: x0, y: h - 4.0 }, bd, 1.0, None);
+                        }
+                        self.status_hits.push((x0, rx, *cmd));
+                        rx = x0;
+                    }
+                    let sw = to_wide(&left_txt);
+                    rt.DrawText(&sw[..sw.len() - 1], &self.ui_fmt, &D2D_RECT_F { left: 10.0, top: st_top + 4.0, right: (rx - 8.0).max(60.0), bottom: h - 2.0 }, fg, D2D1_DRAW_TEXT_OPTIONS_CLIP, Default::default());
+                }
             }
 
             if rt.EndDraw(None, None).is_err() {
@@ -2371,9 +2980,13 @@ impl EditorApp {
     }
 
     fn handle_command(&mut self, id: usize) {
+        if !self.replaying_macro {
+            self.macro_rec.record_cmd(id);
+        }
         let now = now_ms();
         match id {
             menu::ID_FILE_NEW => {
+                self.show_start_page = false;
                 let n = self.tabs.len() + 1;
                 let mut d = Document::new_empty(&format!("未命名 {}", n));
                 d.apply_syntax("txt.mac", &self.bundle);
@@ -2381,6 +2994,164 @@ impl EditorApp {
                 self.active = self.tabs.len() - 1;
                 self.update_title();
                 self.redraw();
+            }
+            menu::ID_FILE_TPL_HTML
+            | menu::ID_FILE_TPL_CPP
+            | menu::ID_FILE_TPL_JAVA
+            | menu::ID_FILE_TPL_PHP
+            | menu::ID_FILE_TPL_MD
+            | menu::ID_FILE_TPL_JSON => {
+                let kind = match id {
+                    menu::ID_FILE_TPL_HTML => "html",
+                    menu::ID_FILE_TPL_CPP => "cpp",
+                    menu::ID_FILE_TPL_JAVA => "java",
+                    menu::ID_FILE_TPL_PHP => "php",
+                    menu::ID_FILE_TPL_MD => "markdown",
+                    _ => "json",
+                };
+                let (title, syn, body) = session::template_content(kind);
+                let mut d = Document::from_text(title, None, body, "utf-8", "CRLF", &self.bundle);
+                d.apply_syntax(syn, &self.bundle);
+                self.show_start_page = false;
+                self.tabs.push(d);
+                self.active = self.tabs.len() - 1;
+                self.update_title();
+                self.redraw();
+            }
+            menu::ID_SESSION_SAVE => self.save_session_now(),
+            menu::ID_SESSION_RESTORE => self.restore_session_now(),
+            menu::ID_FAV_TOGGLE => {
+                let target = self
+                    .doc()
+                    .path
+                    .clone()
+                    .or_else(|| self.workspace_dir.as_ref().map(|p| p.to_string_lossy().into_owned()));
+                if let Some(p) = target {
+                    let added = self.app_state.toggle_favorite(&p);
+                    self.log_output(&format!("{}收藏：{}", if added { "已加入" } else { "已取消" }, p));
+                    self.redraw();
+                } else {
+                    rfd::MessageDialog::new().set_title("收藏夹").set_description("请先保存当前文件或打开工作区文件夹。").show();
+                }
+            }
+            menu::ID_EDIT_OVERWRITE => {
+                let ovr = {
+                    let d = self.doc_mut();
+                    d.overwrite_mode = !d.overwrite_mode;
+                    d.overwrite_mode
+                };
+                self.log_output(if ovr { "已切换为覆写模式 (OVR)" } else { "已切换为插入模式 (INS)" });
+                self.redraw();
+            }
+            menu::ID_MARKER_COLOR_CLEAR => {
+                self.doc_mut().clear_user_markers();
+                self.redraw();
+            }
+            x if (menu::ID_MARKER_COLOR_BASE..menu::ID_MARKER_COLOR_BASE + 8).contains(&x) => {
+                let cidx = x - menu::ID_MARKER_COLOR_BASE;
+                let word = if self.doc().has_selection() {
+                    self.doc().selected_text()
+                } else {
+                    self.doc().word_at(self.doc().caret).map(|(_, _, w)| w).unwrap_or_default()
+                };
+                if !word.trim().is_empty() && !word.contains('\n') {
+                    self.doc_mut().set_user_marker(&word, cidx);
+                    self.redraw();
+                }
+            }
+            menu::ID_SEL_AUTOCOMPLETE => self.trigger_autocomplete(),
+            menu::ID_VIEW_TOOLBAR => {
+                self.show_toolbar = !self.show_toolbar;
+                self.app_state.show_toolbar = self.show_toolbar;
+                self.app_state.save();
+                self.layout_find_bar();
+                self.redraw();
+            }
+            menu::ID_VIEW_TABBAR => {
+                self.show_tabbar = !self.show_tabbar;
+                self.app_state.show_tabbar = self.show_tabbar;
+                self.app_state.save();
+                self.layout_find_bar();
+                self.redraw();
+            }
+            menu::ID_VIEW_STATUSBAR => {
+                self.show_statusbar = !self.show_statusbar;
+                self.app_state.show_statusbar = self.show_statusbar;
+                self.app_state.save();
+                self.redraw();
+            }
+            menu::ID_VIEW_RULER => {
+                self.show_ruler = !self.show_ruler;
+                self.app_state.show_ruler = self.show_ruler;
+                self.app_state.save();
+                self.redraw();
+            }
+            menu::ID_VIEW_MINIMAP => {
+                self.show_minimap = !self.show_minimap;
+                self.app_state.show_minimap = self.show_minimap;
+                self.app_state.save();
+                self.redraw();
+            }
+            menu::ID_VIEW_STARTPAGE => {
+                self.show_start_page = !self.show_start_page;
+                self.redraw();
+            }
+            menu::ID_VIEW_SPLIT_NONE => {
+                self.split_mode = SplitMode::None;
+                self.active_pane = 0;
+                self.redraw();
+            }
+            menu::ID_VIEW_SPLIT_H => {
+                self.split_mode = if self.split_mode == SplitMode::Horizontal { SplitMode::None } else { SplitMode::Horizontal };
+                self.redraw();
+            }
+            menu::ID_VIEW_SPLIT_V => {
+                self.split_mode = if self.split_mode == SplitMode::Vertical { SplitMode::None } else { SplitMode::Vertical };
+                self.redraw();
+            }
+            menu::ID_VIEW_READING_MODE => {
+                self.doc_mut().reading_mode = !self.doc().reading_mode;
+                self.redraw();
+            }
+            menu::ID_DOCK_FAVORITES => {
+                self.dock_visible = true;
+                self.dock_tab = dock::DockTab::Favorites;
+                self.dock_scroll = 0.0;
+                self.redraw();
+            }
+            menu::ID_PANEL_OUTPUT => {
+                self.panel_visible = true;
+                self.bottom_tab = dock::BottomTab::Output;
+                self.panel_scroll = 0.0;
+                self.redraw();
+            }
+            menu::ID_DOC_AUTOPAIR => {
+                self.auto_pair = !self.auto_pair;
+                self.app_state.auto_pair = self.auto_pair;
+                self.app_state.save();
+                self.log_output(if self.auto_pair { "已开启自动配对括号/引号" } else { "已关闭自动配对括号/引号" });
+            }
+            menu::ID_DOC_WEB_PREVIEW => self.open_web_preview(),
+            menu::ID_MACRO_RECORD => {
+                let rec = self.macro_rec.toggle_record();
+                self.log_output(if rec { "开始录制宏..." } else { "已停止录制宏。" });
+                self.redraw();
+            }
+            menu::ID_MACRO_PLAY => self.replay_macro_times(1),
+            menu::ID_MACRO_REPEAT => self.show_macro_repeat_bar(),
+            menu::ID_WIN_SORT_TABS => {
+                let cur_title = self.doc().title.clone();
+                self.tabs.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+                if let Some(idx) = self.tabs.iter().position(|t| t.title == cur_title) {
+                    self.active = idx;
+                }
+                self.redraw();
+            }
+            x if (menu::ID_RECENT_BASE..menu::ID_RECENT_BASE + 16).contains(&x) => {
+                let idx = x - menu::ID_RECENT_BASE;
+                if let Some(p) = self.app_state.recent.get(idx).cloned() {
+                    self.open_path(&p);
+                }
             }
             menu::ID_FILE_OPEN_WORKSPACE => {
                 self.open_workspace_dialog();
@@ -3308,8 +4079,9 @@ impl EditorApp {
                 rfd::MessageDialog::new()
                     .set_title("关于 MiniEdit")
                     .set_description(
-                        "MiniEdit 2.1.11（原生 Win32 + DirectWrite 版）\n\n\
-                         轻量级独立桌面代码编辑器，直接解释 syntax/*.mac 与 theme/*.ini 规则文件。",
+                        "MiniEdit 2.2.0（原生 Win32 + DirectWrite 版）\n\n\
+                         轻量级独立桌面代码编辑器，直接解释 syntax/*.mac 与 theme/*.ini 规则文件。\n\
+                         支持工具条、标尺、代码缩略图、分屏视图、Git 面板与冲突解决、宏录制、8 色标记、自动补全与 JSON/Markdown 工具。",
                     )
                     .show();
             }
@@ -3348,9 +4120,51 @@ impl EditorApp {
             }
         }
 
+        if !self.replaying_macro {
+            self.macro_rec.record_key(vk, ctrl, shift, alt);
+        }
+
+        if self.ac_visible {
+            match vk {
+                0x26 => { // Up
+                    self.ac_selected = self.ac_selected.saturating_sub(1);
+                    self.redraw();
+                    return true;
+                }
+                0x28 => { // Down
+                    if self.ac_selected + 1 < self.ac_items.len().min(8) {
+                        self.ac_selected += 1;
+                    }
+                    self.redraw();
+                    return true;
+                }
+                0x0D | 0x09 => { // Enter / Tab
+                    self.accept_autocomplete();
+                    return true;
+                }
+                0x1B => { // Esc
+                    self.ac_visible = false;
+                    self.redraw();
+                    return true;
+                }
+                _ => {}
+            }
+        }
+
+        if vk == 0x2D && !ctrl && !alt { // Insert
+            self.handle_command(menu::ID_EDIT_OVERWRITE);
+            return true;
+        }
+
         if ctrl && !alt {
+            if vk == 0x20 { // Ctrl+Space
+                self.trigger_autocomplete();
+                return true;
+            }
             if vk <= 0xFF {
                 match vk as u8 {
+                    b'R' if shift => { self.handle_command(menu::ID_MACRO_RECORD); return true; }
+                    b'P' if shift => { self.handle_command(menu::ID_MACRO_PLAY); return true; }
                     b'G' if shift => { self.handle_command(menu::ID_DOCK_GIT); return true; }
                     b'L' if shift => { self.handle_command(menu::ID_SEL_SPLIT_LINES); return true; }
                     b'N' => { self.handle_command(menu::ID_FILE_NEW); return true; }
@@ -3672,6 +4486,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                         app.execute_goto_anything(&q);
                     } else if app.find.git_commit_mode {
                         app.execute_git_commit_from_bar(&q);
+                    } else if app.find.macro_repeat_mode {
+                        let times = q.trim().parse::<usize>().unwrap_or(1);
+                        app.hide_find_bar();
+                        app.replay_macro_times(times);
                     } else {
                         let cs = app.find_case();
                         let rx = app.find_regex();
@@ -3732,11 +4550,34 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             } else {
                 String::from_utf16_lossy(&[code])
             };
-            app.doc_mut().insert_str(&s, now_ms(), false);
+            let ap = app.auto_pair;
+            app.doc_mut().insert_char_with_autopair(&s, ap, now_ms());
+            if !app.replaying_macro {
+                app.macro_rec.record_char(&s);
+            }
+            if app.ac_visible {
+                app.trigger_autocomplete();
+            }
             app.ensure_caret_visible();
             app.update_title();
             app.caret_visible = true;
             app.redraw();
+            LRESULT(0)
+        }
+        WM_MBUTTONDOWN => {
+            let scale = (app.dpi / 96.0).max(1.0);
+            let x = (lparam.0 & 0xffff) as i16 as f32 / scale;
+            let y = ((lparam.0 >> 16) & 0xffff) as i16 as f32 / scale;
+            let tb_h = app.toolbar_height();
+            let tab_h = app.tabbar_height();
+            if tab_h > 0.0 && y >= tb_h && y < tb_h + tab_h {
+                for (x0, x1, idx) in app.tab_rects.clone() {
+                    if x >= x0 && x <= x1 {
+                        app.close_tab(idx);
+                        break;
+                    }
+                }
+            }
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
@@ -3744,8 +4585,34 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let scale = (app.dpi / 96.0).max(1.0);
             let x = (lparam.0 & 0xffff) as i16 as f32 / scale;
             let y = ((lparam.0 >> 16) & 0xffff) as i16 as f32 / scale;
+            let tb_h = app.toolbar_height();
+            let tab_h = app.tabbar_height();
+            let rl_h = app.ruler_height();
+            let mm_w = app.minimap_width();
+            let sb_h = app.statusbar_height();
+            let (_, _, win_w, win_h) = app.client_dip();
 
-            if y < TAB_BAR_H {
+            // 主工具条点击
+            if tb_h > 0.0 && y < tb_h {
+                if let Some(r) = app.toolbar_rects.iter().find(|r| x >= r.x0 && x <= r.x1).copied() {
+                    app.handle_command(r.id);
+                }
+                return LRESULT(0);
+            }
+
+            // 底部状态栏交互分段点击
+            if sb_h > 0.0 && y >= win_h - sb_h {
+                for (x0, x1, cmd) in app.status_hits.clone() {
+                    if x >= x0 && x <= x1 {
+                        app.handle_command(cmd);
+                        return LRESULT(0);
+                    }
+                }
+                return LRESULT(0);
+            }
+
+            // 顶部标签栏点击
+            if tab_h > 0.0 && y >= tb_h && y < tb_h + tab_h {
                 if x >= app.plus_rect.0 && x <= app.plus_rect.1 {
                     app.handle_command(menu::ID_FILE_NEW);
                     return LRESULT(0);
@@ -3756,6 +4623,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                             app.close_tab(idx);
                         } else {
                             app.active = idx;
+                            app.show_start_page = false;
                             app.update_title();
                             app.redraw();
                         }
@@ -3768,16 +4636,37 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let ed_top = app.editor_top();
             let dock_w = app.dock_width();
             let panel_h = app.panel_height();
-            let sb_h = if app.focus_mode { 0.0 } else { STATUS_BAR_H };
-            let ed_bottom = (app.client_dip().3 - sb_h - panel_h).max(ed_top);
+            let ed_bottom = (win_h - sb_h - panel_h).max(ed_top);
+
+            // 开始页热区点击
+            if app.show_start_page && x >= dock_w && y >= ed_top && y < ed_bottom {
+                for (x0, y0, x1, y1, act) in app.start_page_rects.clone() {
+                    if x >= x0 && x <= x1 && y >= y0 && y <= y1 {
+                        match act {
+                            StartAction::Cmd(c) => app.handle_command(c),
+                            StartAction::OpenPath(p) => app.open_path(&p),
+                        }
+                        break;
+                    }
+                }
+                return LRESULT(0);
+            }
 
             if panel_h > 0.0 && y >= ed_bottom && y < ed_bottom + panel_h {
-                if y < ed_bottom + 24.0 && x > app.client_dip().2 - 80.0 {
-                    app.panel_visible = false;
+                if y < ed_bottom + 24.0 {
+                    if x > win_w - 80.0 {
+                        app.panel_visible = false;
+                    } else if x < 122.0 {
+                        app.bottom_tab = dock::BottomTab::Search;
+                        app.panel_scroll = 0.0;
+                    } else if x < 214.0 {
+                        app.bottom_tab = dock::BottomTab::Output;
+                        app.panel_scroll = 0.0;
+                    }
                     app.redraw();
                     return LRESULT(0);
                 }
-                if y >= ed_bottom + 26.0 {
+                if y >= ed_bottom + 26.0 && app.bottom_tab == dock::BottomTab::Search {
                     let row_h = 20.0f32;
                     let idx = ((y - (ed_bottom + 26.0) + app.panel_scroll) / row_h) as usize;
                     if let Some(hit) = app.search_hits.get(idx).cloned() {
@@ -3792,15 +4681,17 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 return LRESULT(0);
             }
 
-            if dock_w > 0.0 && x < dock_w && y >= ed_top && y < ed_bottom {
-                if y < ed_top + 28.0 {
-                    let bw = dock_w / 6.0;
+            let d_top = ed_top - rl_h;
+            if dock_w > 0.0 && x < dock_w && y >= d_top && y < ed_bottom {
+                if y < d_top + 28.0 {
+                    let bw = dock_w / 7.0;
                     app.dock_tab = match (x / bw) as usize {
                         0 => dock::DockTab::Files,
                         1 => dock::DockTab::OpenTabs,
                         2 => dock::DockTab::Outline,
                         3 => dock::DockTab::Bookmarks,
                         4 => dock::DockTab::Snippets,
+                        5 => dock::DockTab::Favorites,
                         _ => dock::DockTab::Git,
                     };
                     if app.dock_tab == dock::DockTab::Git {
@@ -3811,7 +4702,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     return LRESULT(0);
                 }
                 let row_h = 22.0f32;
-                let idx = ((y - (ed_top + 28.0) + app.dock_scroll) / row_h) as usize;
+                let idx = ((y - (d_top + 28.0) + app.dock_scroll) / row_h) as usize;
                 match app.dock_tab {
                     dock::DockTab::Files => {
                         if let Some(entry) = app.tree_entries.get(idx).cloned() {
@@ -3831,6 +4722,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     dock::DockTab::OpenTabs => {
                         if idx < app.tabs.len() {
                             app.active = idx;
+                            app.show_start_page = false;
                             app.update_title();
                             app.redraw();
                         }
@@ -3863,6 +4755,20 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                             app.redraw();
                         }
                     }
+                    dock::DockTab::Favorites => {
+                        if let Some(fav) = app.app_state.favorites.get(idx).cloned() {
+                            let p = Path::new(&fav);
+                            if p.is_dir() {
+                                app.workspace_dir = Some(p.to_path_buf());
+                                app.dock_tab = dock::DockTab::Files;
+                                app.refresh_tree();
+                                app.refresh_git();
+                                app.redraw();
+                            } else if p.is_file() {
+                                app.open_path(&fav);
+                            }
+                        }
+                    }
                     dock::DockTab::Git => {
                         if let Some(row) = app.git_rows.get(idx).cloned() {
                             match row {
@@ -3888,6 +4794,31 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
 
             if y >= ed_top && y < ed_bottom {
+                // 分屏焦点判定
+                let editor_right = (win_w - SCROLLBAR_W - mm_w).max(dock_w + GUTTER_W + 40.0);
+                if app.split_mode != SplitMode::None {
+                    let in_split = match app.split_mode {
+                        SplitMode::Vertical => x >= (dock_w + editor_right) * 0.5 && x < editor_right,
+                        SplitMode::Horizontal => y >= (ed_top + ed_bottom) * 0.5,
+                        SplitMode::None => false,
+                    };
+                    app.active_pane = if in_split { 1 } else { 0 };
+                    if in_split {
+                        app.redraw();
+                        return LRESULT(0);
+                    }
+                }
+                // 代码缩略图点击跳转与拖拽
+                if mm_w > 0.0 && x >= editor_right && x < win_w - SCROLLBAR_W {
+                    let ed_h = (ed_bottom - ed_top).max(1.0);
+                    let total_h = app.total_content_height().max(ed_h);
+                    let ratio = ((y - ed_top) / ed_h).clamp(0.0, 1.0);
+                    app.doc_mut().scroll_y = ratio * (total_h - ed_h * 0.5).max(0.0);
+                    app.dragging_minimap = true;
+                    SetCapture(hwnd);
+                    app.redraw();
+                    return LRESULT(0);
+                }
                 if let Some((sb_x, sb_top, thumb_y, thumb_h, max_scroll)) = app.vscroll_thumb_rect() {
                     if x >= sb_x {
                         if y >= thumb_y && y <= thumb_y + thumb_h {
@@ -3911,6 +4842,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     return LRESULT(0);
                 }
                 let pos = app.hit_test_editor(x, y);
+                if key_down(VK_CONTROL.0) {
+                    if let Some(url) = app.doc().url_at(pos) {
+                        app.open_external_url(&url);
+                        return LRESULT(0);
+                    }
+                }
+                app.ac_visible = false;
                 let shift = key_down(VK_SHIFT.0);
                 app.doc_mut().move_caret(pos, shift);
                 app.dragging = true;
@@ -3924,6 +4862,17 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let scale = (app.dpi / 96.0).max(1.0);
             let x = (lparam.0 & 0xffff) as i16 as f32 / scale;
             let y = ((lparam.0 >> 16) & 0xffff) as i16 as f32 / scale;
+            let tb_h = app.toolbar_height();
+            let tab_h = app.tabbar_height();
+            if tab_h > 0.0 && y >= tb_h && y < tb_h + tab_h {
+                for (x0, x1, idx) in app.tab_rects.clone() {
+                    if x >= x0 && x <= x1 {
+                        app.close_tab(idx);
+                        return LRESULT(0);
+                    }
+                }
+                return LRESULT(0);
+            }
             if y >= app.editor_top() && x >= app.dock_width() + GUTTER_W {
                 let pos = app.hit_test_editor(x, y);
                 let line = &app.doc().lines[pos.line];
@@ -3947,9 +4896,17 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
-            if app.dragging_sb {
-                let scale = (app.dpi / 96.0).max(1.0);
-                let y = ((lparam.0 >> 16) & 0xffff) as i16 as f32 / scale;
+            let scale = (app.dpi / 96.0).max(1.0);
+            let x = (lparam.0 & 0xffff) as i16 as f32 / scale;
+            let y = ((lparam.0 >> 16) & 0xffff) as i16 as f32 / scale;
+            if app.dragging_minimap {
+                let ed_top = app.editor_top();
+                let ed_h = app.editor_height().max(1.0);
+                let total_h = app.total_content_height().max(ed_h);
+                let ratio = ((y - ed_top) / ed_h).clamp(0.0, 1.0);
+                app.doc_mut().scroll_y = ratio * (total_h - ed_h * 0.5).max(0.0);
+                app.redraw();
+            } else if app.dragging_sb {
                 if let Some((_, sb_top, _, thumb_h, max_scroll)) = app.vscroll_thumb_rect() {
                     let ed_h = app.editor_height();
                     let track_span = (ed_h - thumb_h).max(1.0);
@@ -3958,20 +4915,34 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     app.redraw();
                 }
             } else if app.dragging {
-                let scale = (app.dpi / 96.0).max(1.0);
-                let x = (lparam.0 & 0xffff) as i16 as f32 / scale;
-                let y = ((lparam.0 >> 16) & 0xffff) as i16 as f32 / scale;
                 let pos = app.hit_test_editor(x, y);
                 app.doc_mut().move_caret(pos, true);
                 app.ensure_caret_visible();
+                app.redraw();
+            } else if app.toolbar_height() > 0.0 && y < app.toolbar_height() {
+                if let Some(r) = app.toolbar_rects.iter().find(|r| x >= r.x0 && x <= r.x1).copied() {
+                    if app.hover_tool_id != Some(r.id) {
+                        app.hover_tool_id = Some(r.id);
+                        app.hover_tool_tip = r.tip.to_string();
+                        app.redraw();
+                    }
+                } else if app.hover_tool_id.is_some() {
+                    app.hover_tool_id = None;
+                    app.hover_tool_tip.clear();
+                    app.redraw();
+                }
+            } else if app.hover_tool_id.is_some() {
+                app.hover_tool_id = None;
+                app.hover_tool_tip.clear();
                 app.redraw();
             }
             LRESULT(0)
         }
         WM_LBUTTONUP => {
-            if app.dragging || app.dragging_sb {
+            if app.dragging || app.dragging_sb || app.dragging_minimap {
                 app.dragging = false;
                 app.dragging_sb = false;
+                app.dragging_minimap = false;
                 let _ = ReleaseCapture();
             }
             LRESULT(0)
@@ -3984,7 +4955,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
 
-            if y < TAB_BAR_H {
+            let tb_h = app.toolbar_height();
+            let tab_h = app.tabbar_height();
+            if tab_h > 0.0 && y >= tb_h && y < tb_h + tab_h {
                 for (x0, x1, idx) in app.tab_rects.clone() {
                     if x >= x0 && x <= x1 {
                         app.active = idx;
@@ -4008,14 +4981,16 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
 
             let ed_top = app.editor_top();
+            let rl_h = app.ruler_height();
             let dock_w = app.dock_width();
             let panel_h = app.panel_height();
-            let sb_h = if app.focus_mode { 0.0 } else { STATUS_BAR_H };
+            let sb_h = app.statusbar_height();
             let ed_bottom = (app.client_dip().3 - sb_h - panel_h).max(ed_top);
+            let d_top = ed_top - rl_h;
 
-            if dock_w > 0.0 && x < dock_w && y >= ed_top + 28.0 && y < ed_bottom && app.dock_tab == dock::DockTab::Git {
+            if dock_w > 0.0 && x < dock_w && y >= d_top + 28.0 && y < ed_bottom && app.dock_tab == dock::DockTab::Git {
                 let row_h = 22.0f32;
-                let idx = ((y - (ed_top + 28.0) + app.dock_scroll) / row_h) as usize;
+                let idx = ((y - (d_top + 28.0) + app.dock_scroll) / row_h) as usize;
                 if let Some(GitDockRow::File(f)) = app.git_rows.get(idx).cloned() {
                     app.git_selected_file = Some(f.clone());
                     if let Some(cmd) = menu::show_git_context_menu(hwnd, pt.x, pt.y, f.staged, f.untracked) {
@@ -4101,6 +5076,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 app.redraw();
             } else if panel_h > 0.0 && my >= ed_bottom && my < ed_bottom + panel_h {
                 app.panel_scroll = (app.panel_scroll - delta * 40.0).max(0.0);
+                app.redraw();
+            } else if app.split_mode != SplitMode::None && app.active_pane == 1 {
+                let lh = app.line_h;
+                let max_y = (app.doc().lines.len() as f32 * lh).max(0.0);
+                let d = app.doc_mut();
+                d.split_scroll_y = (d.split_scroll_y - delta * lh * 3.0).clamp(0.0, max_y);
                 app.redraw();
             } else if key_down(VK_SHIFT.0) {
                 let d = app.doc_mut();

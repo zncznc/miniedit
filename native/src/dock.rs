@@ -13,7 +13,14 @@ pub enum DockTab {
     Outline,
     Bookmarks,
     Snippets,
+    Favorites,
     Git,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BottomTab {
+    Search,
+    Output,
 }
 
 fn is_ignored_dir(name: &str) -> bool {

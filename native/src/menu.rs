@@ -31,6 +31,15 @@ pub const ID_FILE_RELOAD_UTF8: usize = 1020;
 pub const ID_FILE_RELOAD_GBK: usize = 1021;
 pub const ID_FILE_RELOAD_UTF16LE: usize = 1022;
 pub const ID_FILE_RELOAD_UTF16BE: usize = 1023;
+pub const ID_FILE_TPL_HTML: usize = 1030;
+pub const ID_FILE_TPL_CPP: usize = 1031;
+pub const ID_FILE_TPL_JAVA: usize = 1032;
+pub const ID_FILE_TPL_PHP: usize = 1033;
+pub const ID_FILE_TPL_MD: usize = 1034;
+pub const ID_FILE_TPL_JSON: usize = 1035;
+pub const ID_SESSION_SAVE: usize = 1040;
+pub const ID_SESSION_RESTORE: usize = 1041;
+pub const ID_FAV_TOGGLE: usize = 1042;
 
 pub const ID_EDIT_UNDO: usize = 2001;
 pub const ID_EDIT_REDO: usize = 2002;
@@ -75,6 +84,9 @@ pub const ID_EDIT_NEWLINE_AFTER: usize = 2040;
 pub const ID_EDIT_NEWLINE_BEFORE: usize = 2041;
 pub const ID_EDIT_MONITOR_CLIP: usize = 2042;
 pub const ID_EDIT_DELETE_SEL: usize = 2043;
+pub const ID_EDIT_OVERWRITE: usize = 2044;
+pub const ID_MARKER_COLOR_BASE: usize = 2500; // 2500..2508
+pub const ID_MARKER_COLOR_CLEAR: usize = 2509;
 
 pub const ID_SEL_ALL: usize = 3001;
 pub const ID_SEL_WORD: usize = 3002;
@@ -86,6 +98,7 @@ pub const ID_SEL_SPLIT_LINES: usize = 3007;
 pub const ID_SEL_ADD_CARET_UP: usize = 3008;
 pub const ID_SEL_ADD_CARET_DOWN: usize = 3009;
 pub const ID_SEL_ADD_ALL: usize = 3010;
+pub const ID_SEL_AUTOCOMPLETE: usize = 3011;
 
 pub const ID_VIEW_ZOOM_IN: usize = 4001;
 pub const ID_VIEW_ZOOM_OUT: usize = 4002;
@@ -104,14 +117,26 @@ pub const ID_VIEW_FULLSCREEN: usize = 4011;
 pub const ID_VIEW_FOCUS_MODE: usize = 4012;
 pub const ID_VIEW_TOGGLE_DARK: usize = 4016;
 pub const ID_VIEW_GRAYSCALE_AA: usize = 4017;
+pub const ID_VIEW_TOOLBAR: usize = 4030;
+pub const ID_VIEW_TABBAR: usize = 4031;
+pub const ID_VIEW_STATUSBAR: usize = 4032;
+pub const ID_VIEW_RULER: usize = 4033;
+pub const ID_VIEW_MINIMAP: usize = 4034;
+pub const ID_VIEW_STARTPAGE: usize = 4035;
+pub const ID_VIEW_SPLIT_NONE: usize = 4036;
+pub const ID_VIEW_SPLIT_H: usize = 4037;
+pub const ID_VIEW_SPLIT_V: usize = 4038;
+pub const ID_VIEW_READING_MODE: usize = 4039;
 pub const ID_DOCK_FILES: usize = 4020;
 pub const ID_DOCK_OPEN: usize = 4021;
 pub const ID_DOCK_OUTLINE: usize = 4022;
 pub const ID_DOCK_BOOKMARKS: usize = 4023;
 pub const ID_DOCK_SNIPPETS: usize = 4026;
+pub const ID_DOCK_FAVORITES: usize = 4028;
 pub const ID_DOCK_GIT: usize = 4027;
 pub const ID_DOCK_TOGGLE: usize = 4024;
 pub const ID_PANEL_CLOSE: usize = 4025;
+pub const ID_PANEL_OUTPUT: usize = 4029;
 
 pub const ID_FIND_OPEN: usize = 5001;
 pub const ID_FIND_REPLACE: usize = 5002;
@@ -179,6 +204,8 @@ pub const ID_CONFLICT_BOTH: usize = 6064;
 pub const ID_CONFLICT_NEITHER: usize = 6065;
 pub const ID_CONFLICT_ALL_CURRENT: usize = 6066;
 pub const ID_CONFLICT_ALL_INCOMING: usize = 6067;
+pub const ID_DOC_AUTOPAIR: usize = 6070;
+pub const ID_DOC_WEB_PREVIEW: usize = 6071;
 
 pub const ID_WIN_NEXT_TAB: usize = 7001;
 pub const ID_WIN_PREV_TAB: usize = 7002;
@@ -187,11 +214,17 @@ pub const ID_WIN_TOPMOST: usize = 7004;
 pub const ID_WIN_TRANS_100: usize = 7005;
 pub const ID_WIN_TRANS_85: usize = 7006;
 pub const ID_WIN_TRANS_70: usize = 7007;
+pub const ID_WIN_SORT_TABS: usize = 7008;
+
+pub const ID_MACRO_RECORD: usize = 7501;
+pub const ID_MACRO_PLAY: usize = 7502;
+pub const ID_MACRO_REPEAT: usize = 7503;
 
 pub const ID_HELP_ABOUT: usize = 8001;
 
 pub const ID_THEME_BASE: usize = 10000;
 pub const ID_SYNTAX_BASE: usize = 11000;
+pub const ID_RECENT_BASE: usize = 12000;
 
 fn wide(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
@@ -229,14 +262,35 @@ pub fn theme_display_name(raw: &str) -> String {
         .replace("everedit", "MiniEdit")
 }
 
-pub fn attach_menu(hwnd: HWND, themes: &[String], syntaxes: &[String]) {
+pub fn attach_menu(hwnd: HWND, themes: &[String], syntaxes: &[String], recent_files: &[String]) {
     unsafe {
         let bar = CreateMenu().unwrap();
 
         let m_file = CreatePopupMenu().unwrap();
         add_item(m_file, ID_FILE_NEW, "新建(&N)\tCtrl+N");
+        let m_tpl = CreatePopupMenu().unwrap();
+        add_item(m_tpl, ID_FILE_TPL_HTML, "HTML 文档 (.html)");
+        add_item(m_tpl, ID_FILE_TPL_CPP, "C++ 源文件 (.cpp)");
+        add_item(m_tpl, ID_FILE_TPL_JAVA, "Java 类 (.java)");
+        add_item(m_tpl, ID_FILE_TPL_PHP, "PHP 脚本 (.php)");
+        add_item(m_tpl, ID_FILE_TPL_MD, "Markdown 文档 (.md)");
+        add_item(m_tpl, ID_FILE_TPL_JSON, "JSON 配置 (.json)");
+        add_sub(m_file, m_tpl, "从模板新建(&T)");
         add_item(m_file, ID_FILE_OPEN, "打开(&O)...\tCtrl+O");
         add_item(m_file, ID_FILE_OPEN_WORKSPACE, "打开文件夹...");
+        let m_recent = CreatePopupMenu().unwrap();
+        if recent_files.is_empty() {
+            add_item_state(m_recent, 0, "(暂无最近文件)", false, false);
+        } else {
+            for (i, p) in recent_files.iter().take(16).enumerate() {
+                add_item(m_recent, ID_RECENT_BASE + i, p);
+            }
+        }
+        add_sub(m_file, m_recent, "最近的文件");
+        let m_sess = CreatePopupMenu().unwrap();
+        add_item(m_sess, ID_SESSION_SAVE, "保存当前会话");
+        add_item(m_sess, ID_SESSION_RESTORE, "恢复上次会话");
+        add_sub(m_file, m_sess, "会话管理");
         add_item(m_file, ID_FILE_REOPEN_CLOSED, "恢复刚关闭的文件\tCtrl+Shift+T");
         add_item(m_file, ID_FILE_RELOAD, "重新载入(&R)\tF5");
         let m_reload_enc = CreatePopupMenu().unwrap();
@@ -249,6 +303,7 @@ pub fn attach_menu(hwnd: HWND, themes: &[String], syntaxes: &[String]) {
         add_item(m_file, ID_FILE_SAVE, "保存(&S)\tCtrl+S");
         add_item(m_file, ID_FILE_SAVE_AS, "另存为(&A)...\tCtrl+Shift+S");
         add_item(m_file, ID_FILE_SAVE_ALL, "全部保存");
+        add_item(m_file, ID_FAV_TOGGLE, "收藏/取消收藏当前文件");
         add_sep(m_file);
         add_item(m_file, ID_FILE_COPY_PATH, "复制完整路径");
         add_item(m_file, ID_FILE_COPY_NAME, "复制文件名");
@@ -318,6 +373,15 @@ pub fn attach_menu(hwnd: HWND, themes: &[String], syntaxes: &[String]) {
         add_item(m_edit, ID_EDIT_NEWLINE_BEFORE, "上方插入空行\tCtrl+Shift+Enter");
         add_item(m_edit, ID_EDIT_INSERT_DATE, "插入当前日期");
         add_item(m_edit, ID_EDIT_INSERT_TIME, "插入当前时间");
+        let m_hl = CreatePopupMenu().unwrap();
+        for i in 0..8 {
+            add_item(m_hl, ID_MARKER_COLOR_BASE + i, &format!("标记选中词（颜色 {}）", i + 1));
+        }
+        add_sep(m_hl);
+        add_item(m_hl, ID_MARKER_COLOR_CLEAR, "清除全部颜色标记");
+        add_sub(m_edit, m_hl, "8 色标记高亮(&H)");
+        add_sep(m_edit);
+        add_item(m_edit, ID_EDIT_OVERWRITE, "切换覆写/插入模式\tInsert");
         add_item(m_edit, ID_EDIT_MONITOR_CLIP, "切换剪贴板监视器");
         add_item(m_edit, ID_EDIT_READONLY, "切换只读保护");
         add_item(m_edit, ID_EDIT_HEX_MODE, "切换十六进制视图 (HEX)");
@@ -336,6 +400,8 @@ pub fn attach_menu(hwnd: HWND, themes: &[String], syntaxes: &[String]) {
         add_item(m_sel, ID_SEL_BRACE, "跳到匹配括号\tCtrl+]");
         add_item(m_sel, ID_SEL_TO_BRACE, "选中到匹配括号\tCtrl+Shift+]");
         add_item(m_sel, ID_SEL_JUMP_OUT_PAIR, "跳出括号/引号\tCtrl+`");
+        add_sep(m_sel);
+        add_item(m_sel, ID_SEL_AUTOCOMPLETE, "代码自动补全\tCtrl+Space");
         add_sub(bar, m_sel, "选择(&S)");
 
         let m_view = CreatePopupMenu().unwrap();
@@ -343,11 +409,26 @@ pub fn attach_menu(hwnd: HWND, themes: &[String], syntaxes: &[String]) {
         add_item(m_view, ID_VIEW_ZOOM_OUT, "缩小字体\tCtrl+-");
         add_item(m_view, ID_VIEW_ZOOM_RESET, "重置字体\tCtrl+0");
         add_sep(m_view);
+        let m_ui = CreatePopupMenu().unwrap();
+        add_item(m_ui, ID_VIEW_TOOLBAR, "主工具条");
+        add_item(m_ui, ID_VIEW_TABBAR, "标签栏");
+        add_item(m_ui, ID_VIEW_STATUSBAR, "状态栏");
+        add_item(m_ui, ID_VIEW_RULER, "列标尺");
+        add_item(m_ui, ID_VIEW_MINIMAP, "代码缩略图");
+        add_item(m_ui, ID_VIEW_STARTPAGE, "开始页");
+        add_sub(m_view, m_ui, "界面元素(&U)");
+        let m_split = CreatePopupMenu().unwrap();
+        add_item(m_split, ID_VIEW_SPLIT_NONE, "取消分屏");
+        add_item(m_split, ID_VIEW_SPLIT_H, "水平分屏（上下）");
+        add_item(m_split, ID_VIEW_SPLIT_V, "垂直分屏（左右）");
+        add_sub(m_view, m_split, "分屏视图(&S)");
+        add_sep(m_view);
         add_item(m_view, ID_VIEW_INDENT_GUIDES, "显示缩进参考线");
         add_item(m_view, ID_VIEW_WHITESPACE, "显示空白字符与换行符");
         add_item(m_view, ID_VIEW_COL_MARKER, "显示 80 列标线");
         add_item(m_view, ID_VIEW_HIGHLIGHT_SEL, "选中词全篇高亮");
         add_item(m_view, ID_VIEW_WORD_WRAP, "自动换行\tAlt+Z");
+        add_item(m_view, ID_VIEW_READING_MODE, "阅览模式（居中舒适列宽）");
         add_item(m_view, ID_VIEW_TOGGLE_DARK, "深色主题切换(&D)\tCtrl+Alt+D");
         add_item(m_view, ID_VIEW_GRAYSCALE_AA, "深色主题灰度平滑 (DirectWrite)");
         add_item(m_view, ID_VIEW_FOCUS_MODE, "专注模式\tCtrl+K");
@@ -361,7 +442,10 @@ pub fn attach_menu(hwnd: HWND, themes: &[String], syntaxes: &[String]) {
         add_item(m_dock, ID_DOCK_OUTLINE, "大纲视图");
         add_item(m_dock, ID_DOCK_BOOKMARKS, "书签管理器");
         add_item(m_dock, ID_DOCK_SNIPPETS, "代码片段");
+        add_item(m_dock, ID_DOCK_FAVORITES, "收藏夹");
         add_item(m_dock, ID_DOCK_GIT, "Git 面板(&G)\tCtrl+Shift+G");
+        add_sep(m_dock);
+        add_item(m_dock, ID_PANEL_OUTPUT, "输出窗口");
         add_item(m_dock, ID_PANEL_CLOSE, "关闭底部结果面板");
         add_sub(m_view, m_dock, "停靠面板(&D)");
         add_sep(m_view);
@@ -408,18 +492,22 @@ pub fn attach_menu(hwnd: HWND, themes: &[String], syntaxes: &[String]) {
         add_sub(bar, m_find, "查找(&S)");
 
         let m_tool = CreatePopupMenu().unwrap();
+        let m_doc = CreatePopupMenu().unwrap();
         let m_enc = CreatePopupMenu().unwrap();
         add_item(m_enc, ID_ENC_UTF8, "UTF-8");
         add_item(m_enc, ID_ENC_UTF8_BOM, "UTF-8 BOM");
         add_item(m_enc, ID_ENC_GBK, "GBK");
         add_item(m_enc, ID_ENC_UTF16LE, "UTF-16 LE");
         add_item(m_enc, ID_ENC_UTF16BE, "UTF-16 BE");
-        add_sub(m_tool, m_enc, "转换文件编码(&E)");
+        add_sub(m_doc, m_enc, "转换文件编码(&E)");
         let m_eol = CreatePopupMenu().unwrap();
         add_item(m_eol, ID_EOL_CRLF, "Windows (CRLF)");
         add_item(m_eol, ID_EOL_LF, "Unix (LF)");
-        add_sub(m_tool, m_eol, "转换换行符(&L)");
-        add_sep(m_tool);
+        add_sub(m_doc, m_eol, "转换换行符(&L)");
+        add_sep(m_doc);
+        add_item(m_doc, ID_DOC_AUTOPAIR, "自动配对括号/引号");
+        add_item(m_doc, ID_DOC_WEB_PREVIEW, "外部浏览器预览 (Markdown/HTML)");
+        add_sub(bar, m_doc, "文档(&D)");
         add_item(m_tool, ID_TOOL_SORT_ASC, "排序（升序）\tF9");
         add_item(m_tool, ID_TOOL_SORT_DESC, "排序（降序）\tShift+F9");
         add_item(m_tool, ID_TOOL_SORT_DEDUP, "排序并去重");
@@ -474,9 +562,16 @@ pub fn attach_menu(hwnd: HWND, themes: &[String], syntaxes: &[String]) {
         add_item(m_tool, ID_TOOL_DIFF_IGNORE_WS, "文件差异对比（忽略空白与大小写）...");
         add_sub(bar, m_tool, "工具(&T)");
 
+        let m_macro = CreatePopupMenu().unwrap();
+        add_item(m_macro, ID_MACRO_RECORD, "开始/停止录制宏\tCtrl+Shift+R");
+        add_item(m_macro, ID_MACRO_PLAY, "回放宏\tCtrl+Shift+P");
+        add_item(m_macro, ID_MACRO_REPEAT, "重复回放宏...");
+        add_sub(bar, m_macro, "宏(&M)");
+
         let m_win = CreatePopupMenu().unwrap();
         add_item(m_win, ID_WIN_NEXT_TAB, "下一个标签\tCtrl+Tab");
         add_item(m_win, ID_WIN_PREV_TAB, "上一个标签\tCtrl+Shift+Tab");
+        add_item(m_win, ID_WIN_SORT_TABS, "按名称排序标签");
         add_sep(m_win);
         add_item(m_win, ID_WIN_CLONE, "克隆当前标签");
         add_item(m_win, ID_WIN_TOPMOST, "窗口置顶切换");
@@ -487,6 +582,7 @@ pub fn attach_menu(hwnd: HWND, themes: &[String], syntaxes: &[String]) {
         add_sub(bar, m_win, "窗口(&W)");
 
         let m_help = CreatePopupMenu().unwrap();
+        add_item(m_help, ID_VIEW_STARTPAGE, "打开开始页");
         add_item(m_help, ID_HELP_ABOUT, "关于 MiniEdit");
         add_sub(bar, m_help, "帮助(&H)");
 

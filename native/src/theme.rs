@@ -74,7 +74,38 @@ pub struct Theme {
     pub chrome_bg: Rgb,
     pub chrome_border: Rgb,
     pub tab_active_bg: Rgb,
+    pub ruler_bg: Rgb,
+    pub ruler_fg: Rgb,
+    pub url_fg: Rgb,
+    pub bookmark_fg: Rgb,
+    pub highlights: [(Rgb, Rgb); 8],
     pub tokens: [TokenStyle; 64],
+}
+
+fn default_highlights(dark: bool) -> [(Rgb, Rgb); 8] {
+    if dark {
+        [
+            (Rgb::from_hex("#7A2E2E").unwrap(), Rgb::from_hex("#FFD9D9").unwrap()),
+            (Rgb::from_hex("#7A4A1E").unwrap(), Rgb::from_hex("#FFE6C7").unwrap()),
+            (Rgb::from_hex("#6E6420").unwrap(), Rgb::from_hex("#FFF6C2").unwrap()),
+            (Rgb::from_hex("#2E5E36").unwrap(), Rgb::from_hex("#D6F5DA").unwrap()),
+            (Rgb::from_hex("#27496D").unwrap(), Rgb::from_hex("#D6E7FA").unwrap()),
+            (Rgb::from_hex("#3F3470").unwrap(), Rgb::from_hex("#E3DAFB").unwrap()),
+            (Rgb::from_hex("#1F5A57").unwrap(), Rgb::from_hex("#CFF3EF").unwrap()),
+            (Rgb::from_hex("#4A4A52").unwrap(), Rgb::from_hex("#E8EAED").unwrap()),
+        ]
+    } else {
+        [
+            (Rgb::from_hex("#FFD6D6").unwrap(), Rgb::from_hex("#5A1A1A").unwrap()),
+            (Rgb::from_hex("#FFE6BF").unwrap(), Rgb::from_hex("#5A3400").unwrap()),
+            (Rgb::from_hex("#FFF5B8").unwrap(), Rgb::from_hex("#4A3F00").unwrap()),
+            (Rgb::from_hex("#D6F5D6").unwrap(), Rgb::from_hex("#124D12").unwrap()),
+            (Rgb::from_hex("#CFE8FF").unwrap(), Rgb::from_hex("#0D3B66").unwrap()),
+            (Rgb::from_hex("#E8DAFF").unwrap(), Rgb::from_hex("#3B1E78").unwrap()),
+            (Rgb::from_hex("#CCF2F0").unwrap(), Rgb::from_hex("#0E4A47").unwrap()),
+            (Rgb::from_hex("#E4E6EB").unwrap(), Rgb::from_hex("#2C2F36").unwrap()),
+        ]
+    }
 }
 
 impl Default for Theme {
@@ -97,6 +128,11 @@ impl Default for Theme {
             chrome_bg: Rgb::from_hex("#252526").unwrap(),
             chrome_border: Rgb::from_hex("#38383a").unwrap(),
             tab_active_bg: bg,
+            ruler_bg: Rgb::from_hex("#24262b").unwrap(),
+            ruler_fg: Rgb::from_hex("#8890a0").unwrap(),
+            url_fg: Rgb::from_hex("#56b6c2").unwrap(),
+            bookmark_fg: Rgb::from_hex("#3b8ff5").unwrap(),
+            highlights: default_highlights(true),
             tokens: [TokenStyle::default(); 64],
         }
     }
@@ -209,6 +245,26 @@ pub fn build_theme(name: &str, ini_text: &str, color_table: &HashMap<i32, String
         sel_bg_raw
     };
 
+    let def_hl = default_highlights(dark);
+    let mut highlights = def_hl;
+    for i in 0..8 {
+        let key = format!("highlight{}", i + 1);
+        let (hb, hf) = split_color(theme_map.get(&key));
+        highlights[i] = (hb.unwrap_or(def_hl[i].0), hf.unwrap_or(def_hl[i].1));
+    }
+    let ruler_bg = pick("Ruler", true, chrome_bg);
+    let ruler_fg = pick(
+        "Ruler",
+        false,
+        Rgb::from_hex(if dark { "#8890a0" } else { "#6b7280" }).unwrap(),
+    );
+    let url_fg = pick(
+        "Url",
+        false,
+        Rgb::from_hex(if dark { "#56b6c2" } else { "#0969da" }).unwrap(),
+    );
+    let bookmark_fg = pick("BookMark", false, Rgb::from_hex("#3b8ff5").unwrap());
+
     Theme {
         name: name.to_string(),
         dark,
@@ -237,6 +293,11 @@ pub fn build_theme(name: &str, ini_text: &str, color_table: &HashMap<i32, String
         chrome_bg,
         chrome_border,
         tab_active_bg: bg,
+        ruler_bg,
+        ruler_fg,
+        url_fg,
+        bookmark_fg,
+        highlights,
         tokens,
     }
 }

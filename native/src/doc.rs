@@ -32,12 +32,17 @@ pub struct Document {
     pub dirty: bool,
     pub read_only: bool,
     pub hex_mode: bool,
+    pub overwrite_mode: bool,
+    pub reading_mode: bool,
     pub raw_bytes: Vec<u8>,
     pub lines: Vec<String>,
+    pub line_state: Vec<u8>,
+    pub user_markers: Vec<(String, usize)>,
     pub anchor: Pos,
     pub caret: Pos,
     pub extra_carets: Vec<Pos>,
     pub scroll_y: f32,
+    pub split_scroll_y: f32,
     pub scroll_x: f32,
     pub spans: Vec<Vec<Span>>,
     pub fold_list: Vec<FoldRegion>,
@@ -181,12 +186,17 @@ impl Document {
             dirty: false,
             read_only: false,
             hex_mode: false,
+            overwrite_mode: false,
+            reading_mode: false,
             raw_bytes: Vec::new(),
             lines: vec![String::new()],
+            line_state: vec![0],
+            user_markers: Vec::new(),
             anchor: Pos { line: 0, col: 0 },
             caret: Pos { line: 0, col: 0 },
             extra_carets: Vec::new(),
             scroll_y: 0.0,
+            split_scroll_y: 0.0,
             scroll_x: 0.0,
             spans: vec![Vec::new()],
             fold_list: Vec::new(),
@@ -236,12 +246,17 @@ impl Document {
             dirty: false,
             read_only: false,
             hex_mode: false,
+            overwrite_mode: false,
+            reading_mode: false,
             raw_bytes: Vec::new(),
+            line_state: vec![0; lines.len()],
+            user_markers: Vec::new(),
             lines,
             anchor: Pos { line: 0, col: 0 },
             caret: Pos { line: 0, col: 0 },
             extra_carets: Vec::new(),
             scroll_y: 0.0,
+            split_scroll_y: 0.0,
             scroll_x: 0.0,
             spans: Vec::new(),
             fold_list: Vec::new(),
@@ -285,12 +300,160 @@ impl Document {
     }
 
     pub fn recompute_decorations(&mut self) {
+        self.sync_line_state_len();
         self.spans = if let Some(ref compiled) = self.compiled {
             highlight_lines(&self.lines, compiled, 4000)
         } else {
             vec![Vec::new(); self.lines.len()]
         };
         self.fold_list = fold_regions(&self.lines, &self.fold_metas, 4);
+    }
+
+    pub fn sync_line_state_len(&mut self) {
+        self.line_state.resize(self.lines.len(), 0);
+    }
+
+    pub fn mark_line_dirty(&mut self, line: usize) {
+        self.sync_line_state_len();
+        if line < self.line_state.len() {
+            self.line_state[line] = 1;
+        }
+    }
+
+    pub fn mark_saved_lines(&mut self) {
+        self.sync_line_state_len();
+        for st in &mut self.line_state {
+            if *st == 1 {
+                *st = 2;
+            }
+        }
+    }
+
+    pub fn set_user_marker(&mut self, word: &str, color_idx: usize) {
+        let w = word.trim();
+        if w.is_empty() {
+            return;
+        }
+        self.user_markers.retain(|(existing, _)| existing != w);
+        self.user_markers.push((w.to_string(), color_idx.min(7)));
+    }
+
+    pub fn clear_user_markers(&mut self) {
+        self.user_markers.clear();
+    }
+
+    pub fn insert_char_with_autopair(&mut self, ch: &str, auto_pair: bool, now_ms: u64) {
+        if self.read_only || !auto_pair || self.has_selection() || ch.chars().count() != 1 {
+            self.insert_str(ch, now_ms, false);
+            return;
+        }
+        let c = ch.chars().next().unwrap();
+        let line = &self.lines[self.caret.line];
+        let next_ch = line.chars().nth(self.caret.col);
+        if matches!(c, ')' | ']' | '}' | '"' | '\'') && next_ch == Some(c) {
+            self.caret.col += 1;
+            self.anchor = self.caret;
+            return;
+        }
+        let pair = match c {
+            '(' => Some("()"),
+            '[' => Some("[]"),
+            '{' => Some("{}"),
+            '"' => Some("\"\""),
+            '\'' => Some("''"),
+            _ => None,
+        };
+        if let Some(both) = pair {
+            self.insert_str(both, now_ms, false);
+            if self.caret.col > 0 {
+                self.caret.col -= 1;
+                self.anchor = self.caret;
+            }
+        } else {
+            self.insert_str(ch, now_ms, false);
+        }
+    }
+
+    pub fn collect_completions(&self, prefix: &str, extra_words: &[String]) -> Vec<String> {
+        let pl = prefix.to_lowercase();
+        if pl.is_empty() {
+            return Vec::new();
+        }
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        let is_w = |c: char| c.is_alphanumeric() || c == '_';
+        for line in self.lines.iter().take(2000) {
+            let mut cur = String::new();
+            for ch in line.chars() {
+                if is_w(ch) {
+                    cur.push(ch);
+                } else if !cur.is_empty() {
+                    if cur.len() > prefix.len()
+                        && cur.to_lowercase().starts_with(&pl)
+                        && seen.insert(cur.clone())
+                    {
+                        out.push(cur.clone());
+                    }
+                    cur.clear();
+                }
+            }
+            if !cur.is_empty()
+                && cur.len() > prefix.len()
+                && cur.to_lowercase().starts_with(&pl)
+                && seen.insert(cur.clone())
+            {
+                out.push(cur);
+            }
+            if out.len() >= 24 {
+                break;
+            }
+        }
+        for w in extra_words {
+            if w.len() > prefix.len() && w.to_lowercase().starts_with(&pl) && seen.insert(w.clone()) {
+                out.push(w.clone());
+            }
+        }
+        out.sort_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+        out.truncate(12);
+        out
+    }
+
+    pub fn find_url_spans(line: &str) -> Vec<(usize, usize, String)> {
+        let mut out = Vec::new();
+        let mut offset = 0usize;
+        while offset < line.len() {
+            let rest = &line[offset..];
+            let next = ["https://", "http://", "mailto:"]
+                .iter()
+                .filter_map(|p| rest.find(p).map(|i| offset + i))
+                .min();
+            let Some(start) = next else {
+                break;
+            };
+            let after = &line[start..];
+            let end_rel = after
+                .find(|c: char| {
+                    c.is_whitespace()
+                        || matches!(c, '"' | '\'' | '<' | '>' | ')' | ']' | '}' | ',' | ';')
+                })
+                .unwrap_or(after.len());
+            let end = start + end_rel;
+            let url = &line[start..end];
+            if url.len() >= 10 {
+                out.push((start, end, url.to_string()));
+            }
+            offset = end.max(start + 1);
+        }
+        out
+    }
+
+    pub fn url_at(&self, pos: Pos) -> Option<String> {
+        let line = self.lines.get(pos.line)?;
+        let byte = char_to_byte(line, pos.col);
+        Self::find_url_spans(line)
+            .into_iter()
+            .find(|(s, e, _)| byte >= *s && byte <= *e)
+            .map(|(_, _, u)| u)
     }
 
     pub fn visible_rows(&self) -> Vec<usize> {
@@ -442,6 +605,7 @@ impl Document {
         doc.hex_mode = true;
         doc.raw_bytes = bytes;
         doc.lines = if hex_lines.is_empty() { vec![String::new()] } else { hex_lines };
+        doc.line_state = vec![0; doc.lines.len()];
         doc.spans = vec![Vec::new(); doc.lines.len()];
         doc
     }
@@ -516,18 +680,31 @@ impl Document {
         let l = self.caret.line;
         let b = char_to_byte(&self.lines[l], self.caret.col);
         if parts.len() == 1 {
-            self.lines[l].insert_str(b, parts[0]);
+            if self.overwrite_mode
+                && char_len(parts[0]) == 1
+                && self.caret.col < char_len(&self.lines[l])
+            {
+                let b1 = char_to_byte(&self.lines[l], self.caret.col + 1);
+                self.lines[l].replace_range(b..b1, parts[0]);
+            } else {
+                self.lines[l].insert_str(b, parts[0]);
+            }
             self.caret.col += char_len(parts[0]);
+            self.mark_line_dirty(l);
         } else {
             let tail = self.lines[l][b..].to_string();
             self.lines[l].truncate(b);
             self.lines[l].push_str(parts[0]);
+            self.sync_line_state_len();
+            self.line_state[l] = 1;
             for (idx, mid) in parts[1..parts.len() - 1].iter().enumerate() {
                 self.lines.insert(l + 1 + idx, (*mid).to_string());
+                self.line_state.insert(l + 1 + idx, 1);
             }
             let last_idx = l + parts.len() - 1;
             let last_part = parts[parts.len() - 1];
             self.lines.insert(last_idx, format!("{}{}", last_part, tail));
+            self.line_state.insert(last_idx, 1);
             self.caret = Pos {
                 line: last_idx,
                 col: char_len(last_part),
@@ -553,11 +730,15 @@ impl Document {
             self.lines[l].replace_range(b0..b1, "");
             self.caret.col -= 1;
             self.anchor = self.caret;
+            self.mark_line_dirty(l);
         } else if self.caret.line > 0 {
             let l = self.caret.line;
             let prev_len = char_len(&self.lines[l - 1]);
             let cur = self.lines.remove(l);
+            self.sync_line_state_len();
+            self.line_state.remove(l);
             self.lines[l - 1].push_str(&cur);
+            self.line_state[l - 1] = 1;
             self.caret = Pos {
                 line: l - 1,
                 col: prev_len,
@@ -585,9 +766,13 @@ impl Document {
                 let b0 = char_to_byte(&self.lines[l], self.caret.col);
                 let b1 = char_to_byte(&self.lines[l], self.caret.col + 1);
                 self.lines[l].replace_range(b0..b1, "");
+                self.mark_line_dirty(l);
             } else if l + 1 < self.lines.len() {
                 let next = self.lines.remove(l + 1);
+                self.sync_line_state_len();
+                self.line_state.remove(l + 1);
                 self.lines[l].push_str(&next);
+                self.line_state[l] = 1;
             } else {
                 return;
             }
@@ -1621,5 +1806,40 @@ mod tests {
         let py_filters = save_filters_for_syntax("python.mac");
         assert_eq!(py_filters.first().map(|f| f.0), Some("Python (*.py)"));
         assert_eq!(py_filters.last().map(|f| f.0), Some("所有文件 (*.*)"));
+    }
+
+    #[test]
+    fn v220_editor_features_work() {
+        let mut d = Document::new_empty("v220.rs");
+        d.insert_char_with_autopair("(", true, 1);
+        assert_eq!(d.lines[0], "()");
+        assert_eq!(d.caret.col, 1);
+        d.insert_char_with_autopair(")", true, 2);
+        assert_eq!(d.lines[0], "()");
+        assert_eq!(d.caret.col, 2);
+        assert_eq!(d.line_state[0], 1);
+        d.mark_saved_lines();
+        assert_eq!(d.line_state[0], 2);
+
+        d.overwrite_mode = true;
+        d.caret = Pos { line: 0, col: 0 };
+        d.anchor = d.caret;
+        d.insert_str("[", 3, true);
+        assert_eq!(d.lines[0], "[)");
+        d.overwrite_mode = false;
+
+        d.set_user_marker("alpha", 2);
+        assert_eq!(d.user_markers.len(), 1);
+        d.clear_user_markers();
+        assert!(d.user_markers.is_empty());
+
+        d.insert_str("foobar foobaz", 4, true);
+        let comps = d.collect_completions("foo", &["foox".to_string()]);
+        assert!(comps.iter().any(|c| c == "foobar"));
+        assert!(comps.iter().any(|c| c == "foox"));
+
+        let urls = Document::find_url_spans("see https://example.com/a and mailto:hi@b.com!");
+        assert_eq!(urls.len(), 2);
+        assert_eq!(urls[0].2, "https://example.com/a");
     }
 }
